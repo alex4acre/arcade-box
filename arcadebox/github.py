@@ -1,0 +1,210 @@
+"""Finds games in someone's public GitHub repositories and downloads them.
+
+A game is any folder with a game.json in it: a whole repository, or folders
+inside one, such as games/my-game/. No login is used or needed.
+"""
+import json
+import re
+import tempfile
+import urllib.error
+import urllib.request
+from dataclasses import asdict, dataclass
+from pathlib import PurePosixPath
+from urllib.parse import quote
+
+from . import library
+from .paths import data_dir, read_json, write_json
+
+API = "https://api.github.com"
+RAW = "https://raw.githubusercontent.com"
+ZIP = "https://codeload.github.com"
+MAX_DOWNLOAD = 300 * 1024 * 1024
+MAX_DEPTH = 4
+
+
+class GitHubError(Exception):
+    """A problem worded so it can go straight on the screen."""
+
+
+@dataclass
+class RemoteGame:
+    repo: str
+    branch: str
+    folder: str
+    version: str
+    name: str
+    description: str
+    type: str
+    cover: str = ""
+
+    @property
+    def id(self):
+        return library.game_id(self.repo, self.folder)
+
+
+def valid_user(name):
+    return bool(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", name))
+
+
+def open_url(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "arcade-box"})
+    try:
+        return urllib.request.urlopen(request, timeout=20)
+    except urllib.error.HTTPError as e:
+        if e.code == 429 or (e.code == 403 and e.headers.get("X-RateLimit-Remaining") == "0"):
+            raise GitHubError("GitHub needs a break. Try again in an hour.")
+        if e.code == 404:
+            raise GitHubError("GitHub couldn't find that. Is the name right?")
+        raise GitHubError(f"GitHub had a problem (error {e.code}).")
+    except OSError:
+        raise GitHubError("Can't reach GitHub. Check the internet connection.")
+
+
+def fetch(url, limit=10 * 1024 * 1024):
+    with open_url(url) as response:
+        try:
+            data = response.read(limit + 1)
+        except OSError:
+            raise GitHubError("The connection dropped. Try again.")
+    if len(data) > limit:
+        raise GitHubError("That file is too big.")
+    return data
+
+
+def fetch_json(url):
+    try:
+        return json.loads(fetch(url))
+    except ValueError:
+        raise GitHubError("GitHub sent something unexpected. Try again.")
+
+
+def list_repos(user):
+    repos, page = [], 1
+    while True:
+        batch = fetch_json(f"{API}/users/{quote(user)}/repos?per_page=100&sort=pushed&page={page}")
+        repos += batch
+        if len(batch) < 100:
+            return [r for r in repos if not r.get("private")]
+        page += 1
+
+
+def raw_url(repo, branch, path):
+    return f"{RAW}/{repo}/{quote(branch)}/{quote(path)}"
+
+
+def game_folders(tree):
+    """{folder: version} for each game. Versions change only with that folder."""
+    entries = tree.get("tree", [])
+    versions = {e["path"]: e["sha"] for e in entries if e["type"] == "tree"}
+    versions[""] = tree["sha"]
+    folders = {}
+    for path in sorted(e["path"] for e in entries if e["type"] == "blob"):
+        p = PurePosixPath(path)
+        if p.name == "game.json" and len(p.parts) <= MAX_DEPTH:
+            folder = "" if len(p.parts) == 1 else str(p.parent)
+            folders[folder] = versions.get(folder, tree["sha"])
+    # A game.json inside another game belongs to that game.
+    return {f: v for f, v in folders.items()
+            if not any(f != g and (g == "" or f.startswith(g + "/")) for g in folders)}
+
+
+def scan_repo(repo):
+    full, branch = repo["full_name"], repo["default_branch"]
+    if not repo.get("size"):
+        return []
+    tree = fetch_json(f"{API}/repos/{full}/git/trees/{quote(branch, safe='')}?recursive=1")
+    games = []
+    for folder, version in game_folders(tree).items():
+        prefix = folder + "/" if folder else ""
+        try:
+            manifest = library.Manifest.parse(fetch(raw_url(full, branch, prefix + "game.json")))
+        except ValueError:
+            continue
+        game = RemoteGame(full, branch, folder, version, manifest.name,
+                          manifest.description, manifest.type)
+        game.cover = fetch_cover(game, prefix + manifest.image) if manifest.image else ""
+        games.append(game)
+    return games
+
+
+def fetch_cover(game, path):
+    suffix = PurePosixPath(path).suffix.lower()
+    if suffix not in (".png", ".jpg", ".jpeg", ".bmp"):
+        return ""
+    target = data_dir() / "covers" / (game.id + suffix)
+    try:
+        data = fetch(raw_url(game.repo, game.branch, path), limit=2 * 1024 * 1024)
+        target.parent.mkdir(exist_ok=True)
+        target.write_bytes(data)
+    except (GitHubError, OSError):
+        return ""
+    return str(target)
+
+
+def cache_file():
+    return data_dir() / "github-cache.json"
+
+
+def cached_games(user):
+    repos = read_json(cache_file(), {}).get(user.lower(), {})
+    games = [RemoteGame(**g) for r in repos.values() for g in r["games"]]
+    return sorted(games, key=lambda g: g.name.lower())
+
+
+def find_games(user, progress=lambda text: None):
+    """All games in a user's public repositories.
+
+    GitHub allows 60 lookups an hour without a login, so repositories that
+    haven't changed since last time come from the cache.
+    """
+    if not valid_user(user):
+        raise GitHubError("Set your GitHub name in Settings first.")
+    progress("Looking at your GitHub...")
+    cache = read_json(cache_file(), {})
+    before, after = cache.get(user.lower(), {}), {}
+    repos = list_repos(user)
+    try:
+        for i, repo in enumerate(repos):
+            name = repo["full_name"]
+            known = before.get(name)
+            if known and known["pushed_at"] == repo["pushed_at"]:
+                after[name] = known
+                continue
+            progress(f"Checking {repo['name']} ({i + 1} of {len(repos)})")
+            games = [asdict(g) for g in scan_repo(repo)]
+            after[name] = {"pushed_at": repo["pushed_at"], "games": games}
+    except GitHubError:
+        # Keep what was found, so the next try carries on from here.
+        cache[user.lower()] = {**before, **after}
+        write_json(cache_file(), cache)
+        raise
+    cache[user.lower()] = after
+    write_json(cache_file(), cache)
+    return cached_games(user)
+
+
+def download_and_install(game, progress=lambda text: None):
+    url = f"{ZIP}/{game.repo}/zip/refs/heads/{quote(game.branch)}"
+    with tempfile.TemporaryFile(dir=data_dir()) as archive:
+        with open_url(url) as response:
+            size = 0
+            while True:
+                try:
+                    chunk = response.read(64 * 1024)
+                except OSError:
+                    raise GitHubError("The connection dropped. Try again.")
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_DOWNLOAD:
+                    raise GitHubError("This game is too big to download.")
+                archive.write(chunk)
+                progress(f"Downloading {game.name}: {size / 1048576:.1f} MB")
+        archive.seek(0)
+        progress(f"Building {game.name}...")
+        try:
+            return library.install(archive, game.repo, game.folder, game.version)
+        except ValueError as e:
+            raise GitHubError(f"Can't install {game.name}: {e}.")
+        except OSError as e:
+            raise GitHubError(f"Can't save {game.name}: {e.strerror}.")

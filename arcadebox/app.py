@@ -1,0 +1,549 @@
+"""The Arcade Box screens. Drawn at 640x360 and scaled up to fit the TV."""
+import queue
+import threading
+import time
+
+import pygame
+
+from . import github, library, system
+from .paths import controls_file, data_dir, read_json, write_json
+from .platforms import PLATFORMS
+from .play import play
+from .sdk.arcade_input import ACTIONS, Controls, load_mappings
+
+W, H = 640, 360
+BG, PANEL, LINE = (18, 22, 40), (30, 36, 62), (58, 68, 108)
+TEXT, DIM, ACCENT, GOOD, BAD = (240, 240, 232), (160, 168, 196), (255, 200, 64), (120, 214, 130), (255, 130, 110)
+TABS = ("My Games", "Get Games", "Settings")
+ROWS, ROW_H, LIST_TOP = 7, 34, 62
+LETTERS = ["ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-", "0123456789"]
+SETUP_STEPS = {
+    "up": "Push UP", "down": "Push DOWN", "left": "Push LEFT", "right": "Push RIGHT",
+    "a": "Press the button for A (choose, main action)",
+    "b": "Press the button for B (back, second action)",
+    "menu": "Press the button for MENU (hold it to leave a game)",
+}
+
+
+class Job:
+    """Slow work, such as downloads, done without freezing the screen."""
+
+    def __init__(self, work, done):
+        self.done = done
+        self.text = "Working..."
+        self.results = queue.Queue()
+        threading.Thread(target=self._run, args=(work,), daemon=True).start()
+
+    def _run(self, work):
+        try:
+            self.results.put((work(self._progress), ""))
+        except github.GitHubError as e:
+            self.results.put((None, str(e)))
+        except Exception as e:  # Show it instead of waiting forever.
+            self.results.put((None, f"Something went wrong: {e}"))
+
+    def _progress(self, text):
+        self.text = text
+
+
+class App:
+    def __init__(self, windowed=False):
+        self.windowed = windowed
+        self.running = True
+        self.restart = False
+        self.tab = 0
+        self.rows = [0, 0, 0]
+        self.message = ("", TEXT)
+        self.job = None
+        self.dialog = None      # (title, [(label, action), ...])
+        self.dialog_row = 0
+        self.typing = None      # the GitHub name while it's being edited
+        self.cursor = [0, 0]
+        self.repeat_at = 0
+        self.skipped = set()    # controllers whose setup was skipped
+        self.covers = {}
+        settings = read_json(self.settings_file(), {})
+        self.user = settings.get("github_user") or system.guess_github_user()
+        library.recover()
+        self.reload_games()
+        if not self.games:
+            self.tab = 1
+        self.open_screen()
+
+    # --- setup -------------------------------------------------------------
+
+    @staticmethod
+    def settings_file():
+        return data_dir() / "settings.json"
+
+    def open_screen(self):
+        pygame.display.init()
+        pygame.font.init()
+        pygame.joystick.init()
+        flags = pygame.SCALED | (0 if self.windowed else pygame.FULLSCREEN)
+        self.screen = pygame.display.set_mode((W, H), flags)
+        pygame.display.set_caption("Arcade Box")
+        pygame.mouse.set_visible(self.windowed)
+        self.fonts = {size: pygame.font.Font(None, size) for size in (18, 22, 26, 34)}
+        self.controls = Controls(controls_file(), escape_quits=False)
+        self.clock = pygame.time.Clock()
+
+    def reload_games(self):
+        self.games = library.installed_games()
+        self.versions = {g.id: g.version for g in self.games}
+        self.remote = github.cached_games(self.user) if self.user else []
+
+    # --- drawing -----------------------------------------------------------
+
+    def text(self, text, x, y, size=22, color=TEXT, width=None, center=False):
+        font = self.fonts[size]
+        if width and font.size(text)[0] > width:
+            while text and font.size(text + "...")[0] > width:
+                text = text[:-1]
+            text = text.rstrip() + "..."
+        image = font.render(text, True, color)
+        self.screen.blit(image, (x - image.get_width() // 2 if center else x, y))
+
+    def wrapped(self, text, x, y, width, size=18, color=DIM, lines=5):
+        line = ""
+        for word in text.split() + [None]:
+            if word and self.fonts[size].size(f"{line} {word}")[0] <= width:
+                line = f"{line} {word}".strip()
+                continue
+            if lines and line:
+                self.text(line, x, y, size, color, width)
+                y, lines = y + size, lines - 1
+            line = word or ""
+        return y
+
+    def cover(self, path):
+        try:
+            key = (str(path), path.stat().st_mtime)
+        except (AttributeError, OSError):
+            return None
+        if key not in self.covers:
+            try:
+                image = pygame.image.load(str(path)).convert_alpha()
+                scale = min(208 / image.get_width(), 117 / image.get_height())
+                size = (max(1, int(image.get_width() * scale)), max(1, int(image.get_height() * scale)))
+                self.covers[key] = pygame.transform.scale(image, size)
+            except (pygame.error, OSError, ZeroDivisionError):
+                self.covers[key] = None
+        return self.covers[key]
+
+    def draw(self):
+        self.screen.fill(BG)
+        if self.typing is not None:
+            self.draw_typing()
+        else:
+            x = 20
+            for i, name in enumerate(TABS):
+                on = i == self.tab
+                self.text(name, x, 16, 34, ACCENT if on else DIM)
+                width = self.fonts[34].size(name)[0]
+                if on:
+                    pygame.draw.rect(self.screen, ACCENT, (x, 44, width, 3))
+                x += width + 32
+            [self.draw_games, self.draw_remote, self.draw_settings][self.tab]()
+        if self.dialog:
+            self.draw_dialog()
+        message, color = (self.job.text, ACCENT) if self.job else self.message
+        if message:
+            pygame.draw.rect(self.screen, PANEL, (0, H - 54, W, 26))
+            self.text(message, 20, H - 49, 22, color, W - 40)
+        self.text(self.hints(), 20, H - 21, 18, DIM)
+        pygame.display.flip()
+
+    def hints(self):
+        if self.typing is not None:
+            return "Type a name, or pick letters with A.  B: delete a letter"
+        if self.dialog:
+            return "Up/Down: choose   A: OK   B: cancel"
+        if self.tab == 0:
+            return "Left/Right: switch screens   A: play   B: options"
+        if self.tab == 1:
+            return "Left/Right: switch screens   A: install, update or play   B: refresh"
+        return "Left/Right: switch screens   A: choose"
+
+    def draw_list(self, rows, width):
+        """rows: [(label, note, note color)]. Scrolls to keep the choice in view."""
+        row = self.rows[self.tab]
+        top = max(0, min(row - ROWS // 2, len(rows) - ROWS))
+        for i, (label, note, color) in enumerate(rows[top:top + ROWS], top):
+            y = LIST_TOP + (i - top) * ROW_H
+            if i == row:
+                pygame.draw.rect(self.screen, LINE, (12, y, width, ROW_H - 4), border_radius=6)
+            note_width = self.fonts[18].size(note)[0] if note else 0
+            self.text(label, 22, y + 6, 26, TEXT, width - note_width - 34)
+            if note:
+                self.text(note, 12 + width - note_width - 8, y + 9, 18, color)
+        if top:
+            self.text("^", 12 + width // 2, LIST_TOP - 12, 18, DIM, center=True)
+        if top + ROWS < len(rows):
+            self.text("more", 12 + width // 2, LIST_TOP + ROWS * ROW_H - 4, 18, DIM, center=True)
+
+    def draw_details(self, name, about, cover, kind, extra):
+        pygame.draw.rect(self.screen, PANEL, (404, LIST_TOP, 224, 236), border_radius=8)
+        image = self.cover(cover)
+        if image:
+            self.screen.blit(image, (516 - image.get_width() // 2, LIST_TOP + 8))
+        else:
+            pygame.draw.rect(self.screen, LINE, (412, LIST_TOP + 8, 208, 117), border_radius=6)
+            self.text(name, 516, LIST_TOP + 56, 26, TEXT, 196, center=True)
+        self.text(name, 412, LIST_TOP + 132, 22, TEXT, 208)
+        self.wrapped(about, 412, LIST_TOP + 152, 208, lines=3)
+        self.text(f"{kind}  {extra}", 412, LIST_TOP + 214, 18, DIM, 208)
+
+    def draw_empty(self, title, about):
+        self.text(title, W // 2, 140, 34, TEXT, center=True)
+        self.text(about, W // 2, 176, 22, DIM, center=True)
+
+    def draw_games(self):
+        if not self.games:
+            return self.draw_empty("No games yet", "Go right to Get Games to install one.")
+        newest = {g.id: g.version for g in self.remote}
+        self.draw_list([(g.manifest.name, "Update" if newest.get(g.id, g.version) != g.version else "", ACCENT)
+                        for g in self.games], 380)
+        g = self.games[self.rows[0]]
+        self.draw_details(g.manifest.name, g.manifest.description, g.cover, self.kind(g.manifest.type), "")
+
+    def draw_remote(self):
+        if not self.remote:
+            if self.user:
+                return self.draw_empty(f"No games found for {self.user}", "Press A to look on GitHub.")
+            return self.draw_empty("Whose games?", "Set your GitHub name in Settings.")
+        self.draw_list([(g.name, *self.status(g)) for g in self.remote], 380)
+        g = self.remote[self.rows[1]]
+        self.draw_details(g.name, g.description, library.Path(g.cover) if g.cover else None,
+                          self.kind(g.type), g.repo.split("/")[1])
+
+    @staticmethod
+    def kind(name):
+        return PLATFORMS[name].label if name in PLATFORMS else name
+
+    def status(self, game):
+        if game.type not in PLATFORMS:
+            return "Not supported yet", DIM
+        if game.id not in self.versions:
+            return "Install", ACCENT
+        return ("Installed", GOOD) if self.versions[game.id] == game.version else ("Update", ACCENT)
+
+    def settings_rows(self):
+        return [
+            ("GitHub name", self.user or "not set", self.edit_name),
+            ("Controller setup", "", self.setup_controller),
+            ("Start when the Pi turns on", "On" if system.autostart_on() else "Off", self.toggle_autostart),
+            ("Update Arcade Box", "", self.update_app),
+            ("Exit to desktop", "", self.close),
+        ]
+
+    def draw_settings(self):
+        self.draw_list([(label, note, ACCENT) for label, note, _ in self.settings_rows()], 616)
+
+    def draw_dialog(self):
+        title, options = self.dialog
+        height = 60 + len(options) * 32
+        box = pygame.Rect(130, (H - height) // 2 - 10, 380, height)
+        pygame.draw.rect(self.screen, PANEL, box, border_radius=8)
+        pygame.draw.rect(self.screen, ACCENT, box, 2, border_radius=8)
+        self.text(title, W // 2, box.y + 14, 26, TEXT, 350, center=True)
+        for i, (label, _) in enumerate(options):
+            y = box.y + 46 + i * 32
+            if i == self.dialog_row:
+                pygame.draw.rect(self.screen, LINE, (box.x + 14, y, 352, 28), border_radius=6)
+            self.text(label, W // 2, y + 6, 22, TEXT, center=True)
+
+    def draw_typing(self):
+        self.text("GitHub name", W // 2, 24, 34, ACCENT, center=True)
+        pygame.draw.rect(self.screen, PANEL, (120, 60, 400, 36), border_radius=6)
+        self.text(self.typing + "_", 132, 68, 26, TEXT, 380)
+        for r, line in enumerate(LETTERS + ["Done"]):
+            for c, char in enumerate([line] if line == "Done" else line):
+                box = pygame.Rect(120 + c * 40, 112 + r * 36, 400 if line == "Done" else 36, 32)
+                on = self.cursor == [r, c]
+                pygame.draw.rect(self.screen, ACCENT if on else PANEL, box, border_radius=6)
+                self.text(char, box.centerx, box.y + 7, 26, BG if on else TEXT, center=True)
+
+    # --- actions -----------------------------------------------------------
+
+    def say(self, text, color=TEXT):
+        self.message = (text, color)
+
+    def start_job(self, work, done):
+        self.message = ("", TEXT)
+        self.job = Job(work, done)
+
+    def refresh(self):
+        user = self.user
+
+        def done(games):
+            self.reload_games()
+            self.say(f"Found {len(games)} game{'' if len(games) == 1 else 's'}.", GOOD)
+        self.start_job(lambda progress: github.find_games(user, progress), done)
+
+    def install(self, game):
+        def done(_):
+            self.reload_games()
+            self.say(f"{game.name} is ready to play.", GOOD)
+        self.start_job(lambda progress: github.download_and_install(game, progress), done)
+
+    def play(self, game):
+        self.screen.fill(BG)
+        self.text(f"Starting {game.manifest.name}...", W // 2, 160, 34, ACCENT, center=True)
+        pygame.display.flip()
+        pygame.display.quit()   # Hand the screen to the game.
+        try:
+            error = play(game.id, game.folder, game.manifest)
+        finally:
+            self.open_screen()
+        if error:
+            self.say(f"{game.manifest.name} stopped: {error}", BAD)
+        else:
+            self.say("")
+
+    def play_id(self, gid):
+        for game in self.games:
+            if game.id == gid:
+                self.play(game)
+
+    def game_options(self, game):
+        newer = next((g for g in self.remote if g.id == game.id and g.version != game.version), None)
+        options = [("Play", lambda: self.play(game))]
+        if newer:
+            options.append(("Update", lambda: self.install(newer)))
+        options += [("Remove (keeps high scores)", lambda: self.remove(game)), ("Cancel", lambda: None)]
+        self.dialog, self.dialog_row = (game.manifest.name, options), 0
+
+    def remove(self, game):
+        library.remove(game.id)
+        self.reload_games()
+        self.say(f"Removed {game.manifest.name}.")
+
+    def edit_name(self):
+        self.typing, self.cursor = self.user, [0, 0]
+
+    def finish_typing(self):
+        name = self.typing.strip()
+        if name and not github.valid_user(name):
+            return self.say("GitHub names only use letters, numbers and dashes.", BAD)
+        self.typing = None
+        self.controls.wait_for_release()
+        if name != self.user:
+            self.user = name
+            write_json(self.settings_file(), {"github_user": name})
+            self.reload_games()
+        self.say("")
+
+    def toggle_autostart(self):
+        try:
+            system.set_autostart(not system.autostart_on())
+        except OSError as e:
+            self.say(f"Couldn't change that: {e.strerror}", BAD)
+
+    def update_app(self):
+        def done(result):
+            changed, text = result
+            if changed:
+                self.restart, self.running = True, False
+            self.say(text)
+
+        def work(progress):
+            progress("Updating Arcade Box...")
+            return system.update_app()
+        self.start_job(work, done)
+
+    def close(self):
+        self.running = False
+
+    # --- controller setup --------------------------------------------------
+
+    def setup_controller(self, stick=None):
+        """Ask for each control in turn, and remember the answers."""
+        sticks = [stick] if stick else self.controls.sticks
+        if not sticks:
+            return self.say("No controller found. Connect one and try again.", BAD)
+        rest = {s.get_guid(): self.snapshot(s) for s in sticks}
+        mapping, chosen = {}, None
+        for action in ACTIONS:
+            wait_until = time.monotonic() + 20
+            released = False
+            while action not in mapping:
+                for event in pygame.event.get():
+                    if event.type == pygame.QUIT:
+                        self.running = False
+                    if (event.type == pygame.QUIT or event.type == pygame.JOYDEVICEREMOVED
+                            or event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
+                        return self.end_setup(sticks, "Controller setup cancelled.")
+                if time.monotonic() > wait_until:
+                    return self.end_setup(sticks, "Controller setup timed out.")
+                active = [(s, i) for s in ([chosen] if chosen else sticks)
+                          for i in self.moved(s, rest[s.get_guid()])]
+                if not active:
+                    released = True
+                elif released:
+                    s, source = active[0]
+                    if source not in mapping.values():
+                        chosen = s
+                        mapping[action] = source
+                self.draw_setup(action, chosen or sticks[0], wait_until - time.monotonic())
+                self.clock.tick(30)
+        mappings = load_mappings(controls_file())
+        mappings[chosen.get_guid()] = mapping
+        write_json(controls_file(), mappings)
+        self.end_setup([], "Controller ready!", GOOD)
+
+    def end_setup(self, skipped, text, color=TEXT):
+        self.skipped.update(s.get_guid() for s in skipped)
+        self.controls = Controls(controls_file(), escape_quits=False)
+        self.say(text, color)
+
+    @staticmethod
+    def snapshot(stick):
+        return [stick.get_axis(i) for i in range(stick.get_numaxes())]
+
+    @staticmethod
+    def moved(stick, rest):
+        found = [["button", i] for i in range(stick.get_numbuttons()) if stick.get_button(i)]
+        for i in range(stick.get_numhats()):
+            hat = stick.get_hat(i)
+            found += [["hat", i, n, hat[n]] for n in (0, 1) if hat[n]]
+        # Some triggers rest at -1, so look for movement, not position.
+        for i, start in enumerate(rest):
+            value = stick.get_axis(i)
+            if abs(value - start) > 0.6 and abs(value) > 0.5:
+                found.append(["axis", i, 1 if value > 0 else -1])
+        return found
+
+    def draw_setup(self, action, stick, seconds):
+        self.screen.fill(BG)
+        self.text("Controller setup", W // 2, 50, 34, ACCENT, center=True)
+        self.text(stick.get_name(), W // 2, 84, 22, DIM, 600, center=True)
+        self.text(SETUP_STEPS[action], W // 2, 160, 34, TEXT, 620, center=True)
+        self.text(f"Step {ACTIONS.index(action) + 1} of {len(ACTIONS)}", W // 2, 200, 22, DIM, center=True)
+        self.text(f"Hold the controller the way you'll play. Skips in {max(0, int(seconds))} seconds, or press Esc.",
+                  W // 2, 320, 18, DIM, center=True)
+        pygame.display.flip()
+
+    def new_controller(self):
+        """An unknown controller that someone is pressing a button on."""
+        for stick in self.controls.sticks:
+            guid = stick.get_guid()
+            if guid not in self.controls.mappings and guid not in self.skipped:
+                if any(stick.get_button(i) for i in range(stick.get_numbuttons())):
+                    return stick
+        return None
+
+    # --- input -------------------------------------------------------------
+
+    def step(self):
+        """(x, y) moves, repeating while a direction is held."""
+        c, now = self.controls, time.monotonic()
+        x = c.pressed("right") - c.pressed("left")
+        y = c.pressed("down") - c.pressed("up")
+        if x or y:
+            self.repeat_at = now + 0.4
+        elif c.y and now >= self.repeat_at:
+            self.repeat_at, y = now + 0.1, c.y
+        return x, y
+
+    def handle(self, events):
+        if self.typing is not None:
+            return self.handle_typing(events)
+        x, y = self.step()
+        a, b = self.controls.pressed("a"), self.controls.pressed("b")
+        if self.dialog:
+            options = self.dialog[1]
+            self.dialog_row = (self.dialog_row + y) % len(options)
+            if b or a:
+                self.dialog = None
+            if a and not b:
+                options[self.dialog_row][1]()
+            return
+        if x:
+            self.tab = (self.tab + x) % len(TABS)
+            self.say("")
+            return
+        rows = [self.games, self.remote, self.settings_rows()][self.tab]
+        row = max(0, min(self.rows[self.tab] + y, len(rows) - 1))
+        self.rows[self.tab] = row
+        if self.tab == 0 and rows and (a or b):
+            self.play(rows[row]) if a else self.game_options(rows[row])
+        elif self.tab == 1 and (a or b):
+            if b or not rows:
+                self.refresh()
+            else:
+                self.choose_remote(rows[row])
+        elif self.tab == 2 and a:
+            rows[row][2]()
+
+    def choose_remote(self, game):
+        if game.type not in PLATFORMS:
+            self.say(f"{self.kind(game.type)} games aren't supported yet.", BAD)
+        elif self.versions.get(game.id) == game.version:
+            self.play_id(game.id)
+        else:
+            self.install(game)
+
+    def handle_typing(self, events):
+        for event in events:
+            if event.type != pygame.KEYDOWN:
+                continue
+            if event.key == pygame.K_RETURN:
+                return self.finish_typing()
+            if event.key == pygame.K_ESCAPE:
+                self.typing = None
+                return self.say("")
+            if event.key == pygame.K_BACKSPACE:
+                self.typing = self.typing[:-1]
+            elif event.unicode.isascii() and (event.unicode.isalnum() or event.unicode == "-"):
+                self.typing = (self.typing + event.unicode)[:39]
+        x, y = self.step()
+        rows = LETTERS + ["*"]
+        r = (self.cursor[0] + y) % len(rows)
+        c = min(self.cursor[1], len(rows[r]) - 1)
+        self.cursor = [r, (c + x) % len(rows[r])]
+        if self.controls.pressed("b"):
+            self.typing = self.typing[:-1]
+        elif self.controls.pressed("a"):
+            if r == len(LETTERS):
+                self.finish_typing()
+            else:
+                self.typing = (self.typing + LETTERS[r][self.cursor[1]].lower())[:39]
+
+    def frame(self):
+        events = pygame.event.get()
+        self.controls.update(events, keyboard=self.typing is None)
+        if self.controls.quit:
+            self.running = False
+            return
+        if self.job:
+            try:
+                result, error = self.job.results.get_nowait()
+            except queue.Empty:
+                pass
+            else:
+                job, self.job = self.job, None
+                if error:
+                    self.reload_games()
+                    self.say(error, BAD)
+                else:
+                    job.done(result)
+        else:
+            stick = self.new_controller()
+            if stick:
+                self.setup_controller(stick)
+            else:
+                self.handle(events)
+        for i, rows in enumerate((self.games, self.remote)):
+            self.rows[i] = max(0, min(self.rows[i], len(rows) - 1))
+        self.draw()
+        self.clock.tick(30)
+
+    def run(self):
+        if self.user:
+            self.refresh()
+        while self.running:
+            self.frame()
+        pygame.quit()
+        if self.restart:
+            system.restart()

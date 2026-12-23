@@ -1,2 +1,96 @@
-# arcade-box
-A game launcher for Raspberry Pi: browse your GitHub, install and play Pygame games
+# Arcade Box
+
+A game launcher for Raspberry Pi and other Linux computers. Browse the games
+on your GitHub, install them, and play them with a Joy-Con, any gamepad or a
+keyboard.
+
+## Set up
+
+On the Pi, in a terminal:
+
+```
+git clone https://github.com/alex4acre/arcade-box
+cd arcade-box
+./install.sh
+./run.sh
+```
+
+The Pi can only download from **public** repositories. No GitHub login is
+stored on it.
+
+The first time you press a button on a new controller, Arcade Box asks you to
+press each control once. Hold the controller the way you'll play. You can redo
+this in **Settings > Controller setup**.
+
+## Controls
+
+| | Keyboard | Controller |
+|---|---|---|
+| Move | Arrows or WASD | Stick or d-pad |
+| A: choose, main action | Z, Space or Enter | A |
+| B: back, second action | X or Backspace | B |
+| Leave a game | Esc (in games that use `Controls`) | Hold MENU for 2 seconds |
+
+## Make a game
+
+A game is a folder with a `game.json` in it. It can be a whole repository, or
+a folder inside one, such as `games/my-game/`.
+
+```json
+{
+  "name": "My Game",
+  "description": "What you do in it.",
+  "type": "pygame",
+  "main": "main.py",
+  "image": "cover.png"
+}
+```
+
+Only `name` is required. `main.py` can start like this:
+
+```python
+import pygame
+from arcade_input import Controls
+
+pygame.init()
+screen = pygame.display.set_mode((320, 180), pygame.SCALED | pygame.FULLSCREEN)
+clock = pygame.time.Clock()
+controls = Controls()
+x, y = 160, 90
+
+while not controls.quit:
+    controls.update(pygame.event.get())
+    x += controls.x * 3
+    y += controls.y * 3
+    if controls.pressed("a"):
+        x, y = 160, 90
+    screen.fill((20, 30, 60))
+    pygame.draw.circle(screen, (255, 200, 0), (x, y), 8)
+    pygame.display.flip()
+    clock.tick(60)
+```
+
+Try it without installing it: `./run.sh --play path/to/my-game`
+
+Save high scores in the folder named by the `ARCADE_SAVE_DIR` environment
+variable. They survive updates and removing the game. See
+`games/firefly-catch` for a complete example; its `settings.py` is a good
+place to start changing things.
+
+When you push a change to GitHub, the game shows **Update** in Get Games. If
+the new version has a typing mistake that Python can spot, Arcade Box says
+which line and keeps the old version.
+
+**Games are programs that run on your computer.** Only use a GitHub name you trust.
+
+## Adding other platforms
+
+`arcadebox/platforms.py` holds one small class for each kind of game. Add a
+class there for MakeCode, TIC-80 and so on, and games choose it with `"type"`.
+
+## Files and tests
+
+Games, saves, settings and error logs are in `~/.local/share/arcade-box`.
+
+Run the tests with `python3 -m pytest` (needs `pytest` and a display, or
+`xvfb-run`).

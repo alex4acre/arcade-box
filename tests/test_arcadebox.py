@@ -1,0 +1,316 @@
+import io
+import json
+import time
+import zipfile
+
+import pygame
+import pytest
+
+from arcadebox import github, library, system
+from arcadebox.app import App
+from arcadebox.paths import controls_file
+from arcadebox.play import play
+from arcadebox.sdk.arcade_input import Controls
+
+GOOD = {"name": "Good Game", "type": "pygame"}
+
+
+def make_zip(files):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as z:
+        for name, data in files.items():
+            z.writestr("repo-main/" + name, data if isinstance(data, str) else json.dumps(data))
+    buffer.seek(0)
+    return buffer
+
+
+def install(files, folder="", version="1"):
+    return library.install(make_zip(files), "me/repo", folder, version)
+
+
+# --- library ---------------------------------------------------------------
+
+def test_install_update_remove():
+    gid = install({"game.json": GOOD, "main.py": "x = 1"})
+    assert [(g.id, g.version) for g in library.installed_games()] == [(gid, "1")]
+    install({"game.json": GOOD, "main.py": "x = 2"}, version="2")
+    [game] = library.installed_games()
+    assert game.version == "2" and (game.folder / "main.py").read_text() == "x = 2"
+    library.remove(gid)
+    assert library.installed_games() == []
+
+
+def test_only_the_games_folder_is_installed():
+    install({"games/a/game.json": GOOD, "games/a/main.py": "", "games/ab/x.py": "", "y.py": ""}, "games/a")
+    [game] = library.installed_games()
+    assert sorted(p.name for p in game.folder.iterdir()) == ["game.json", "main.py"]
+
+
+@pytest.mark.parametrize("files, problem", [
+    ({"game.json": GOOD, "main.py": "def oops(:"}, "line 1"),
+    ({"game.json": GOOD}, "main.py is missing"),
+    ({"main.py": ""}, "game.json is missing"),
+    ({"game.json": "{nope", "main.py": ""}, "valid JSON"),
+    ({"game.json": {"name": "M", "type": "makecode"}, "main.py": ""}, "aren't supported yet"),
+    ({"game.json": {"name": "M", "main": "../../evil.py"}, "main.py": ""}, "outside"),
+])
+def test_bad_update_keeps_old_version(files, problem):
+    install({"game.json": GOOD, "main.py": "x = 1"})
+    with pytest.raises(ValueError, match=problem):
+        install(files, version="2")
+    [game] = library.installed_games()
+    assert game.version == "1"
+    assert len(list(library.games_dir().iterdir())) == 1
+
+
+def test_zip_cannot_write_outside(home):
+    install({"game.json": GOOD, "main.py": "", "../../../evil.py": "x"})
+    assert not list(home.parent.rglob("evil.py"))
+
+
+def test_recover_after_power_cut():
+    gid = install({"game.json": GOOD, "main.py": ""})
+    (library.games_dir() / gid).rename(library.games_dir() / f".old-{gid}")
+    (library.games_dir() / ".new-half").mkdir()
+    library.recover()
+    assert [p.name for p in library.games_dir().iterdir()] == [gid]
+
+
+# --- GitHub ----------------------------------------------------------------
+
+class FakeGitHub:
+    def __init__(self, monkeypatch):
+        self.calls, self.fail = [], None
+        self.files = {"games/a/game.json": GOOD, "games/a/main.py": "x = 1", "other.txt": "hi"}
+        self.repo = {"full_name": "me/repo", "name": "repo", "default_branch": "main",
+                     "private": False, "size": 5, "pushed_at": "t1"}
+        self.version = "v1"
+        monkeypatch.setattr(github, "open_url", self.open_url)
+
+    def open_url(self, url):
+        self.calls.append(url)
+        if self.fail and self.fail in url:
+            raise github.GitHubError("Can't reach GitHub.")
+        if "/users/" in url:
+            data = [self.repo]
+        elif "/git/trees/" in url:
+            data = {"sha": "root", "tree": [{"path": p, "type": "blob", "sha": p} for p in self.files]
+                    + [{"path": "games", "type": "tree", "sha": "g"},
+                       {"path": "games/a", "type": "tree", "sha": self.version}]}
+        elif "codeload" in url:
+            return make_zip(self.files)
+        else:
+            data = self.files[url.split("/main/")[1]]
+        return io.BytesIO(json.dumps(data).encode())
+
+
+def test_find_install_and_update(monkeypatch):
+    fake = FakeGitHub(monkeypatch)
+    [game] = github.find_games("me")
+    assert (game.name, game.folder, game.version) == ("Good Game", "games/a", "v1")
+    assert github.download_and_install(game) == library.installed_games()[0].id
+
+    fake.calls.clear()
+    github.find_games("me")
+    assert len(fake.calls) == 1, "unchanged repositories come from the cache"
+
+    fake.repo["pushed_at"], fake.version = "t2", "v2"
+    [game] = github.find_games("me")
+    assert game.version == "v2" != library.installed_games()[0].version
+
+
+def test_offline_keeps_cached_list(monkeypatch):
+    fake = FakeGitHub(monkeypatch)
+    github.find_games("me")
+    fake.repo["pushed_at"], fake.fail = "t2", "/git/trees/"
+    with pytest.raises(github.GitHubError):
+        github.find_games("me")
+    assert [g.name for g in github.cached_games("ME")] == ["Good Game"]
+
+
+def test_game_inside_a_game_is_not_listed():
+    blobs = ["game.json", "levels/game.json"]
+    tree = {"sha": "r", "tree": [{"path": p, "type": "blob", "sha": "s"} for p in blobs]}
+    assert github.game_folders(tree) == {"": "r"}
+
+
+def test_user_names():
+    assert github.valid_user("some-one1")
+    assert not any(map(github.valid_user, ["", "-a", "a/b", "a b", "a?x=1"]))
+
+
+# --- playing ---------------------------------------------------------------
+
+def run_game(code):
+    gid = install({"game.json": GOOD, "main.py": code})
+    [game] = library.installed_games()
+    return gid, play(gid, game.folder, game.manifest)
+
+
+def test_play_gives_games_controls_and_a_save_folder(home):
+    gid, error = run_game("import os, pathlib, arcade_input\n"
+                          "pathlib.Path(os.environ['ARCADE_SAVE_DIR'], 'best.txt').write_text('7')")
+    assert error == ""
+    library.remove(gid)
+    assert (home / "saves" / gid / "best.txt").read_text() == "7"
+
+
+def test_crash_is_reported():
+    assert run_game("raise RuntimeError('boom')")[1] == "RuntimeError: boom"
+
+
+def test_holding_menu_stops_the_game(monkeypatch):
+    import subprocess
+    import sys
+    from arcadebox import play as module
+    monkeypatch.setattr(module, "start_watcher", lambda env: subprocess.Popen(
+        [sys.executable, "-c", "import sys, time; time.sleep(0.5); sys.exit(10)"], start_new_session=True))
+    start = time.monotonic()
+    assert run_game("import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)")[1] == ""
+    assert time.monotonic() - start < 10
+
+
+# --- controls --------------------------------------------------------------
+
+class FakeStick:
+    def __init__(self, guid="joycon", hats=0):
+        self.guid, self.buttons, self.axes, self.hats = guid, [0] * 14, [0.0, 0.0, -1.0], [(0, 0)] * hats
+
+    def get_guid(self): return self.guid
+    def get_name(self): return "Joy-Con (L)"
+    def get_numbuttons(self): return len(self.buttons)
+    def get_button(self, i): return self.buttons[i]
+    def get_numaxes(self): return len(self.axes)
+    def get_axis(self, i): return self.axes[i]
+    def get_numhats(self): return len(self.hats)
+    def get_hat(self, i): return self.hats[i]
+
+
+@pytest.fixture
+def stick(monkeypatch):
+    stick = FakeStick()
+    monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: [stick])
+    return stick
+
+
+def test_press_and_hold(stick):
+    pygame.display.init()
+    pygame.display.set_mode((10, 10))
+    controls = Controls()
+    controls.update([])
+    stick.buttons[0], stick.axes[0] = 1, -1.0
+    controls.update([])
+    assert controls.pressed("a") and controls.held("a") and controls.x == -1
+    controls.update([])
+    assert not controls.pressed("a") and controls.held("a")
+
+
+# --- the app ---------------------------------------------------------------
+
+@pytest.fixture
+def app(monkeypatch, stick):
+    monkeypatch.setattr(system, "guess_github_user", lambda: "me")
+    FakeGitHub(monkeypatch)
+    controls_file().parent.mkdir(exist_ok=True)
+    controls_file().write_text(json.dumps({"joycon": {
+        "up": ["button", 10], "down": ["button", 11], "left": ["button", 12], "right": ["button", 13],
+        "a": ["button", 0], "b": ["button", 1], "menu": ["button", 2]}}))
+    app = App(windowed=True)
+    app.frame()
+    return app
+
+
+def press(app, stick, button):
+    stick.buttons[button] = 1
+    app.frame()
+    stick.buttons[button] = 0
+    app.frame()
+
+
+def finish_job(app):
+    deadline = time.monotonic() + 10
+    while app.job and time.monotonic() < deadline:
+        app.frame()
+    assert not app.job
+
+
+def test_whole_trip_with_only_a_controller(app, stick, monkeypatch):
+    assert app.tab == 1
+    press(app, stick, 0)            # look on GitHub
+    finish_job(app)
+    assert [g.name for g in app.remote] == ["Good Game"]
+    press(app, stick, 0)            # install
+    finish_job(app)
+    assert [g.manifest.name for g in app.games] == ["Good Game"]
+    played = []
+    monkeypatch.setattr("arcadebox.app.play", lambda *a: played.append(a[0]) or "")
+    press(app, stick, 0)            # play from Get Games
+    press(app, stick, 12)           # My Games
+    press(app, stick, 0)
+    assert len(played) == 2
+    press(app, stick, 1)            # options
+    press(app, stick, 11)
+    press(app, stick, 0)            # remove
+    assert app.games == []
+    press(app, stick, 12)           # Settings
+    for _ in range(4):
+        press(app, stick, 11)
+    press(app, stick, 0)            # exit
+    assert not app.running
+
+
+def test_type_a_name_with_the_controller(app, stick):
+    app.tab, app.user = 2, ""
+    app.frame()
+    press(app, stick, 0)
+    press(app, stick, 13)
+    press(app, stick, 0)
+    assert app.typing == "b"
+    press(app, stick, 10)
+    press(app, stick, 0)
+    assert app.typing is None and app.user == "b"
+
+
+def test_enter_finishes_typing_without_reopening(app, monkeypatch):
+    app.tab = 2
+    app.edit_name()
+    keys = {pygame.K_RETURN: True}
+    monkeypatch.setattr(pygame.key, "get_pressed", lambda: type("K", (), {"__getitem__": lambda s, k: keys.get(k, False)})())
+    pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, unicode="\r"))
+    app.frame()
+    app.frame()
+    app.frame()
+    assert app.typing is None
+
+
+def test_controller_setup(app, stick, monkeypatch):
+    stick.guid = "sideways"
+    script = iter([("axes", 1, -1.0), ("axes", 1, 1.0), ("axes", 0, -1.0), ("axes", 0, 1.0),
+                   ("buttons", 3, 1), ("buttons", 3, 1), ("buttons", 5, 1), ("buttons", 8, 1)])
+    state = {"n": 0, "undo": None}
+
+    def tick(_):
+        state["n"] += 1
+        if state["undo"]:
+            kind, i = state["undo"]
+            getattr(stick, kind)[i] = 0
+            state["undo"] = None
+        elif state["n"] % 2:
+            step = next(script, None)
+            if step:
+                getattr(stick, step[0])[step[1]] = step[2]
+                state["undo"] = step[:2]
+    app.clock = type("Clock", (), {"tick": staticmethod(tick)})()
+    app.setup_controller()
+    saved = json.loads(controls_file().read_text())
+    assert saved["sideways"] == {"up": ["axis", 1, -1], "down": ["axis", 1, 1], "left": ["axis", 0, -1],
+                                 "right": ["axis", 0, 1], "a": ["button", 3], "b": ["button", 5],
+                                 "menu": ["button", 8]}
+    assert "joycon" in saved
+
+
+def test_autostart(app):
+    app.toggle_autostart()
+    assert "run.sh" in system.autostart_file().read_text()
+    app.toggle_autostart()
+    assert not system.autostart_on()

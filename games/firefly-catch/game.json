@@ -1,0 +1,7 @@
+{
+  "name": "Firefly Catch",
+  "description": "Catch the fireflies, dodge the wasps. You have 60 seconds!",
+  "type": "pygame",
+  "main": "main.py",
+  "image": "cover.png"
+}
