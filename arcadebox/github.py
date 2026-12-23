@@ -6,6 +6,7 @@ inside one, such as games/my-game/. No login is used or needed.
 import json
 import re
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
@@ -20,6 +21,7 @@ RAW = "https://raw.githubusercontent.com"
 ZIP = "https://codeload.github.com"
 MAX_DOWNLOAD = 300 * 1024 * 1024
 MAX_DEPTH = 4
+looking = threading.Lock()      # one look at a time, as they share the cache file
 
 
 class GitHubError(Exception):
@@ -163,6 +165,11 @@ def find_games(user, progress=lambda text: None):
     """
     if not valid_user(user):
         raise GitHubError("Set your GitHub name in Settings first.")
+    with looking:
+        return _find_games(user, progress)
+
+
+def _find_games(user, progress):
     progress("Looking at your GitHub...")
     cache = read_json(cache_file(), {})
     before, after = cache.get(user.lower(), {}), {}

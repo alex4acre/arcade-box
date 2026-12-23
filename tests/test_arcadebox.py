@@ -382,6 +382,42 @@ def test_update_alert_and_menu(app, monkeypatch):
     assert app.restart and not app.running
 
 
+def test_games_are_checked_in_the_background(app, monkeypatch):
+    def game(name, version):
+        return github.RemoteGame("me/" + name, "main", "", version, name, "", "pygame")
+
+    found = [game("b", "1")]
+    monkeypatch.setattr(github, "cached_games", lambda user: list(found))
+    looks = []
+
+    def find(user, progress=None):
+        looks.append(user)
+        if len(looks) > 1:
+            raise github.GitHubError("offline")
+        found[:] = [game("a", "1"), game("b", "2")]
+    monkeypatch.setattr(github, "find_games", find)
+
+    def look():
+        app.look_at = 0
+        app.check_for_games()
+        deadline = time.monotonic() + 5
+        while app.looking and time.monotonic() < deadline:
+            app.frame()
+            app.check_for_games()
+        assert not app.looking
+
+    app.user = "me"
+    app.reload_games()
+    app.check_for_games()
+    assert not looks, "not until an hour has passed"
+    look()
+    assert app.remote[app.rows[1]].id == found[1].id, "stays on the same game"
+    app.message = ("", app.message[1])
+    look()
+    app.check_for_games()
+    assert len(looks) == 2 and not app.message[0] and app.running
+
+
 # --- the Pi's own updates --------------------------------------------------
 
 def test_pi_updates_ask_for_a_password(app, stick, monkeypatch):

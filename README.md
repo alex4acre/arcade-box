@@ -91,7 +91,8 @@ variable. They survive updates and removing the game. See
 `games/firefly-catch` for a complete example; its `settings.py` is a good
 place to start changing things.
 
-When you push a change to GitHub, the game shows **Update** in Get Games. If
+When you push a change to GitHub, the game shows **Update** in Get Games within
+an hour. Press B there to check right away. If
 the new version has a typing mistake that Python can spot, Arcade Box says
 which line and keeps the old version.
 

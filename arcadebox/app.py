@@ -16,6 +16,7 @@ BG, PANEL, LINE = (18, 22, 40), (30, 36, 62), (58, 68, 108)
 TEXT, DIM, ACCENT, GOOD, BAD = (240, 240, 232), (160, 168, 196), (255, 200, 64), (120, 214, 130), (255, 130, 110)
 TABS = ("My Games", "Get Games", "Settings")
 CHECK_EVERY = 6 * 60 * 60     # seconds between looks for a new Arcade Box
+CHECK_GAMES_EVERY = 60 * 60   # and for new versions of the games
 ROWS, ROW_H, LIST_TOP = 7, 34, 62
 LETTERS = ["abcdefghij", "klmnopqrst", "uvwxyz-", "0123456789"]
 # For passwords, one page at a time
@@ -72,6 +73,8 @@ class App:
         self.covers = {}
         self.update_ready = False
         self.check_at = 0
+        self.looking = None     # a quiet look for new versions of the games
+        self.look_at = time.monotonic() + CHECK_GAMES_EVERY
         settings = read_json(self.settings_file(), {})
         self.user = settings.get("github_user") or system.guess_github_user()
         library.recover()
@@ -179,7 +182,7 @@ class App:
         if self.tab == 0:
             return "Left/Right: switch screens   A: play   B: options   In a game, MENU: exit"
         if self.tab == 1:
-            return "Left/Right: switch screens   A: install, update or play   B: refresh"
+            return "Left/Right: switch screens   A: install, update or play   B: check for updates"
         return "Left/Right: switch screens   A: choose"
 
     def draw_list(self, rows, width):
@@ -299,6 +302,7 @@ class App:
 
     def refresh(self):
         user = self.user
+        self.look_at = time.monotonic() + CHECK_GAMES_EVERY
 
         def done(games):
             self.reload_games()
@@ -425,6 +429,23 @@ class App:
         def look():
             self.update_ready = system.update_ready()
         threading.Thread(target=look, daemon=True).start()
+
+    def check_for_games(self):
+        """The same for the games. Says nothing, so being offline is no bother."""
+        if self.looking:
+            if self.looking.results.empty():
+                return
+            self.looking = None
+            # Games can move in the list, so stay on the chosen one.
+            chosen = self.remote[self.rows[1]].id if self.remote else ""
+            self.reload_games()
+            ids = [g.id for g in self.remote]
+            if chosen in ids:
+                self.rows[1] = ids.index(chosen)
+        elif self.user and time.monotonic() >= self.look_at:
+            self.look_at = time.monotonic() + CHECK_GAMES_EVERY
+            user = self.user
+            self.looking = Job(lambda progress: github.find_games(user), None)
 
     def close(self):
         self.running = False
@@ -627,6 +648,7 @@ class App:
         while self.running:
             if not self.job:
                 self.check_for_update()
+                self.check_for_games()
             self.frame()
         pygame.quit()
         if self.restart:
