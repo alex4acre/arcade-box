@@ -211,6 +211,7 @@ def test_press_and_hold(stick):
 @pytest.fixture
 def app(monkeypatch, stick):
     monkeypatch.setattr(system, "guess_github_user", lambda: "me")
+    monkeypatch.setattr(system, "pi_updates", lambda: None)
     FakeGitHub(monkeypatch)
     controls_file().parent.mkdir(exist_ok=True)
     controls_file().write_text(json.dumps({"joycon": {
@@ -379,3 +380,62 @@ def test_update_alert_and_menu(app, monkeypatch):
     action()
     finish_job(app)
     assert app.restart and not app.running
+
+
+# --- the Pi's own updates --------------------------------------------------
+
+def test_pi_updates_ask_for_a_password(app, stick, monkeypatch):
+    state, asked = system.PiUpdates(False, True, ""), []
+    monkeypatch.setattr(system, "pi_updates", lambda: state)
+    monkeypatch.setattr(system, "needs_password", lambda: True)
+
+    def change(on, restart, password):
+        asked.append((on, restart, password))
+        if password != "bA!":
+            return False, "That password didn't work."
+        state.on, state.restart = on, restart
+        return True, "ok"
+    monkeypatch.setattr(system, "set_pi_updates", change)
+    app.pi, app.tab = state, 2
+
+    def choose(label):
+        app.rows[2] = [r[0] for r in app.settings_rows()].index(label)
+        press(app, stick, 0)
+        finish_job(app)
+
+    def key(name):
+        while not any(name in row for row in app.keys()):
+            app.cursor = [4, 0]
+            press(app, stick, 0)
+        app.cursor = next([r, row.index(name)] for r, row in enumerate(app.keys()) if name in row)
+        press(app, stick, 0)
+
+    choose("Automatic Pi updates")
+    assert app.typing == "" and len(app.settings_rows()) == 6
+    key("Done")
+    finish_job(app)
+    assert not state.on and "password" in app.message[0]
+    choose("Automatic Pi updates")
+    for name in ("b", "A", "!", "Done"):
+        key(name)
+    finish_job(app)
+    assert state.on and app.typing is None and app.use_password is None
+    monkeypatch.setattr(system, "needs_password", lambda: False)
+    monkeypatch.setattr(system, "set_pi_updates", lambda on, restart, password: asked.append(password) or (True, ""))
+    choose("Restart if an update needs it")
+    assert asked == [(True, True, ""), (True, True, "bA!"), None]
+
+
+@pytest.mark.parametrize("installed, dump, expected", [
+    (False, "", (False, True)),
+    (True, 'APT::Periodic::Unattended-Upgrade "1";', (True, False)),
+    (True, 'APT::Periodic::Unattended-Upgrade "0";\nUnattended-Upgrade::Automatic-Reboot "false";', (False, False)),
+    (True, 'APT::Periodic::Unattended-Upgrade "1";\nUnattended-Upgrade::Automatic-Reboot "true";', (True, True)),
+])
+def test_reading_pi_updates(tmp_path, monkeypatch, installed, dump, expected):
+    monkeypatch.setattr(system, "UNATTENDED", tmp_path if installed else tmp_path / "no")
+    monkeypatch.setattr(system, "UPDATED_STAMP", tmp_path / "no")
+    monkeypatch.setattr(system.shutil, "which", lambda name: name)
+    monkeypatch.setattr(system.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, dump))
+    state = system.pi_updates()
+    assert (state.on, state.restart, state.last) == (*expected, "")

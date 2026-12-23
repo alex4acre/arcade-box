@@ -5,9 +5,15 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
-from .paths import APP_DIR
+from .paths import APP_DIR, data_dir
+
+PI_UPDATES_SCRIPT = Path(__file__).resolve().parent / "pi_updates.sh"
+UNATTENDED = Path("/usr/bin/unattended-upgrade")
+UPDATED_STAMP = Path("/var/lib/apt/periodic/upgrade-stamp")
 
 
 def _git(*args, timeout=10):
@@ -73,6 +79,65 @@ def update_app(progress=lambda text: None):
         return True, "Updated!"
     except (OSError, subprocess.SubprocessError):
         return False, "Couldn't update. Try again later."
+
+
+@dataclass
+class PiUpdates:
+    """The operating system's automatic updates."""
+    on: bool
+    restart: bool   # at 4 AM, when an update needs it
+    last: str       # the day they last ran
+
+
+def pi_updates():
+    """The settings now in use, or None if this computer doesn't use apt."""
+    if not shutil.which("apt-get"):
+        return None
+    try:
+        dump = subprocess.run(["apt-config", "dump"], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    values = dict(re.findall(r'^(\S+) "(.*)";$', dump, re.M))
+    on = UNATTENDED.exists() and values.get("APT::Periodic::Unattended-Upgrade", "0") not in ("", "0")
+    restart = values.get("Unattended-Upgrade::Automatic-Reboot", "").lower()
+    try:
+        last = time.strftime("%d %b %Y", time.localtime(UPDATED_STAMP.stat().st_mtime))
+    except OSError:
+        last = ""
+    # Restarting is the default until someone chooses.
+    return PiUpdates(on, restart in ("true", "1", "yes") if on or restart else True, last)
+
+
+def needs_password():
+    """Does sudo want a password? Raspberry Pi OS can be set up either way."""
+    try:
+        return subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=30).returncode != 0
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
+def set_pi_updates(on, restart, password=None):
+    """Returns (worked, message). The password goes to sudo and isn't kept."""
+    sudo = ["sudo", "-n"] if password is None else ["sudo", "-S", "-k", "-p", ""]
+    typed = None if password is None else (password + "\n").encode()
+
+    def run(command, output, timeout):
+        # its own session, so closing Arcade Box can't cut an install short
+        return subprocess.run(sudo + command, input=typed, stdout=output, stderr=subprocess.STDOUT,
+                              timeout=timeout, start_new_session=True).returncode == 0
+    log = data_dir() / "logs" / "pi-updates.log"
+    try:
+        if not run(["true"], subprocess.DEVNULL, 60):
+            return False, "That password didn't work." if password is not None else "The Pi didn't allow that."
+        log.parent.mkdir(exist_ok=True)
+        with open(log, "wb") as output:
+            worked = run(["sh", str(PI_UPDATES_SCRIPT), "on" if on else "off",
+                          "restart" if restart else "no-restart"], output, 1800)
+    except (OSError, subprocess.SubprocessError):
+        worked = False
+    if not worked:
+        return False, "Couldn't change that. Check the internet connection and try again."
+    return True, "Automatic Pi updates are " + ("on." if on else "off.")
 
 
 def autostart_file():

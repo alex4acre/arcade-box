@@ -27,6 +27,14 @@ The first time you press a button on a new controller, Arcade Box asks you to
 press each control once. Hold the controller the way you'll play. You can redo
 this in **Settings > Controller setup**.
 
+**Settings > Automatic Pi updates** keeps the operating system up to date. The
+Pi installs updates by itself about once a day, with Debian's
+`unattended-upgrades`, even when Arcade Box is closed. You can choose whether it
+restarts at 4 AM when an update needs that. If your Pi wants a password, Arcade
+Box asks for it each time you change this, passes it to `sudo` and forgets it.
+Turn the Pi off with **Shut down** rather than pulling the plug, in case it's
+in the middle of an update.
+
 ## Controls
 
 | | Keyboard | Controller |

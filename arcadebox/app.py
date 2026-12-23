@@ -17,7 +17,11 @@ TEXT, DIM, ACCENT, GOOD, BAD = (240, 240, 232), (160, 168, 196), (255, 200, 64),
 TABS = ("My Games", "Get Games", "Settings")
 CHECK_EVERY = 6 * 60 * 60     # seconds between looks for a new Arcade Box
 ROWS, ROW_H, LIST_TOP = 7, 34, 62
-LETTERS = ["ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-", "0123456789"]
+LETTERS = ["abcdefghij", "klmnopqrst", "uvwxyz-", "0123456789"]
+# For passwords, one page at a time
+PAGES = [["abcdefghij", "klmnopqrst", "uvwxyz-_.@", "0123456789"],
+         ["ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-_.@", "0123456789"],
+         ["!\"#$%&'()*", "+,-./:;<=>", "?@[\\]^_`{|", "}~ "]]
 SETUP_STEPS = {
     "up": "Push UP", "down": "Push DOWN", "left": "Push LEFT", "right": "Push RIGHT",
     "a": "Press the button for A (choose, main action)",
@@ -58,7 +62,10 @@ class App:
         self.job = None
         self.dialog = None      # (title, [(label, action), ...])
         self.dialog_row = 0
-        self.typing = None      # the GitHub name while it's being edited
+        self.typing = None      # the GitHub name or password while it's being typed
+        self.use_password = None    # what to do with it, if it's a password
+        self.page = 0
+        self.pi = system.pi_updates()
         self.cursor = [0, 0]
         self.repeat_at = 0
         self.skipped = set()    # controllers whose setup was skipped
@@ -166,7 +173,7 @@ class App:
 
     def hints(self):
         if self.typing is not None:
-            return "Type a name, or pick letters with A.  B: delete a letter"
+            return "Type, or pick letters with A.   B: delete a letter   Esc: cancel"
         if self.dialog:
             return "Up/Down: choose   A: OK   B: cancel"
         if self.tab == 0:
@@ -239,13 +246,19 @@ class App:
         return ("Installed", GOOD) if self.versions[game.id] == game.version else ("Update", ACCENT)
 
     def settings_rows(self):
-        return [
+        rows = [
             ("GitHub name", self.user or "not set", self.edit_name),
             ("Controller setup", "", self.setup_controller),
             ("Start when the Pi turns on", "On" if system.autostart_on() else "Off", self.toggle_autostart),
             ("Update and restart", "Ready" if self.update_ready else "", self.update_app),
-            ("Exit to desktop", "", self.close),
         ]
+        if self.pi:
+            rows.append(("Automatic Pi updates", "On" if self.pi.on else "Off", self.toggle_pi_updates))
+            if self.pi.on:
+                rows.append(("Restart if an update needs it", "4 AM" if self.pi.restart else "Never",
+                             self.toggle_pi_restart))
+                rows.append(("Pi updates last ran", self.pi.last or "Not yet", self.about_pi_updates))
+        return rows + [("Exit to desktop", "", self.close)]
 
     def draw_settings(self):
         self.draw_list([(label, note, ACCENT) for label, note, _ in self.settings_rows()], 616)
@@ -264,15 +277,16 @@ class App:
             self.text(label, W // 2, y + 6, 22, TEXT, center=True)
 
     def draw_typing(self):
-        self.text("GitHub name", W // 2, 24, 34, ACCENT, center=True)
+        self.text("Your Pi's password" if self.use_password else "GitHub name", W // 2, 24, 34, ACCENT, center=True)
         pygame.draw.rect(self.screen, PANEL, (120, 60, 400, 36), border_radius=6)
-        self.text(self.typing + "_", 132, 68, 26, TEXT, 380)
-        for r, line in enumerate(LETTERS + ["Done"]):
-            for c, char in enumerate([line] if line == "Done" else line):
-                box = pygame.Rect(120 + c * 40, 112 + r * 36, 400 if line == "Done" else 36, 32)
+        shown = "*" * min(len(self.typing), 30) if self.use_password else self.typing
+        self.text(shown + "_", 132, 68, 26, TEXT, 380)
+        for r, keys in enumerate(self.keys()):
+            for c, char in enumerate(keys):
+                box = pygame.Rect(120 + c * 40, 112 + r * 36, 400 if len(keys) == 1 else 36, 32)
                 on = self.cursor == [r, c]
                 pygame.draw.rect(self.screen, ACCENT if on else PANEL, box, border_radius=6)
-                self.text(char, box.centerx, box.y + 7, 26, BG if on else TEXT, center=True)
+                self.text("space" if char == " " else char, box.centerx, box.y + 7, 26, BG if on else TEXT, center=True)
 
     # --- actions -----------------------------------------------------------
 
@@ -332,12 +346,30 @@ class App:
     def edit_name(self):
         self.typing, self.cursor = self.user, [0, 0]
 
+    def ask_password(self, use):
+        self.say("")
+        self.typing, self.cursor, self.page, self.use_password = "", [0, 0], 0, use
+
+    def stop_typing(self):
+        self.typing = self.use_password = None
+        self.controls.wait_for_release()
+
+    def keys(self):
+        """The on-screen keyboard, as rows of keys."""
+        if not self.use_password:
+            return [list(row) for row in LETTERS] + [["Done"]]
+        following = ("Capitals", "Symbols", "Small letters")[self.page]
+        return [list(row) for row in PAGES[self.page]] + [[following], ["Done"]]
+
     def finish_typing(self):
+        if self.use_password:
+            use, password = self.use_password, self.typing
+            self.stop_typing()
+            return use(password)
         name = self.typing.strip()
         if name and not github.valid_user(name):
             return self.say("GitHub names only use letters, numbers and dashes.", BAD)
-        self.typing = None
-        self.controls.wait_for_release()
+        self.stop_typing()
         if name != self.user:
             self.user = name
             write_json(self.settings_file(), {"github_user": name})
@@ -349,6 +381,31 @@ class App:
             system.set_autostart(not system.autostart_on())
         except OSError as e:
             self.say(f"Couldn't change that: {e.strerror}", BAD)
+
+    def toggle_pi_updates(self):
+        self.change_pi_updates(not self.pi.on, self.pi.restart)
+
+    def toggle_pi_restart(self):
+        self.change_pi_updates(True, not self.pi.restart)
+
+    def about_pi_updates(self):
+        self.say("They run about once a day, even when Arcade Box is closed.")
+
+    def change_pi_updates(self, on, restart):
+        def done(result):
+            worked, text = result
+            self.pi = system.pi_updates()
+            self.say(text, GOOD if worked else BAD)
+
+        def change(password=None):
+            def work(progress):
+                progress("Setting up Pi updates. This can take a few minutes..." if on else "Changing Pi updates...")
+                return system.set_pi_updates(on, restart, password)
+            self.start_job(work, done)
+
+        def checked(needed):
+            self.ask_password(change) if needed else change()
+        self.start_job(lambda progress: system.needs_password(), checked)
 
     def update_app(self):
         def done(result):
@@ -478,6 +535,8 @@ class App:
             return
         if x:
             self.tab = (self.tab + x) % len(TABS)
+            if self.tab == 2:
+                self.pi = system.pi_updates()
             self.say("")
             return
         rows = [self.games, self.remote, self.settings_rows()][self.tab]
@@ -508,24 +567,30 @@ class App:
             if event.key == pygame.K_RETURN:
                 return self.finish_typing()
             if event.key == pygame.K_ESCAPE:
-                self.typing = None
+                self.stop_typing()
                 return self.say("")
             if event.key == pygame.K_BACKSPACE:
                 self.typing = self.typing[:-1]
+            elif self.use_password:
+                if event.unicode.isprintable():
+                    self.typing = (self.typing + event.unicode)[:200]
             elif event.unicode.isascii() and (event.unicode.isalnum() or event.unicode == "-"):
                 self.typing = (self.typing + event.unicode)[:39]
         x, y = self.step()
-        rows = LETTERS + ["*"]
+        rows = self.keys()
         r = (self.cursor[0] + y) % len(rows)
         c = min(self.cursor[1], len(rows[r]) - 1)
         self.cursor = [r, (c + x) % len(rows[r])]
         if self.controls.pressed("b"):
             self.typing = self.typing[:-1]
         elif self.controls.pressed("a"):
-            if r == len(LETTERS):
+            key = rows[r][self.cursor[1]]
+            if key == "Done":
                 self.finish_typing()
+            elif len(key) > 1:
+                self.page = (self.page + 1) % len(PAGES)
             else:
-                self.typing = (self.typing + LETTERS[r][self.cursor[1]].lower())[:39]
+                self.typing = (self.typing + key)[:200 if self.use_password else 39]
 
     def frame(self):
         events = pygame.event.get()
