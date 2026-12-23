@@ -1,6 +1,6 @@
 """Finds games in someone's public GitHub repositories and downloads them.
 
-A game is any folder with a game.json in it: a whole repository, or folders
+A game is any folder with a game.json in it, or a MakeCode pxt.json: a whole repository, or folders
 inside one, such as games/my-game/. No login is used or needed.
 """
 import json
@@ -100,10 +100,10 @@ def game_folders(tree):
     folders = {}
     for path in sorted(e["path"] for e in entries if e["type"] == "blob"):
         p = PurePosixPath(path)
-        if p.name == "game.json" and len(p.parts) <= MAX_DEPTH:
+        if p.name in library.MANIFESTS and len(p.parts) <= MAX_DEPTH:
             folder = "" if len(p.parts) == 1 else str(p.parent)
             folders[folder] = versions.get(folder, tree["sha"])
-    # A game.json inside another game belongs to that game.
+    # A game inside another game belongs to that game.
     return {f: v for f, v in folders.items()
             if not any(f != g and (g == "" or f.startswith(g + "/")) for g in folders)}
 
@@ -113,11 +113,15 @@ def scan_repo(repo):
     if not repo.get("size"):
         return []
     tree = fetch_json(f"{API}/repos/{full}/git/trees/{quote(branch, safe='')}?recursive=1")
+    paths = {e["path"] for e in tree.get("tree", [])}
     games = []
     for folder, version in game_folders(tree).items():
         prefix = folder + "/" if folder else ""
         try:
-            manifest = library.Manifest.parse(fetch(raw_url(full, branch, prefix + "game.json")))
+            for name in library.MANIFESTS:
+                if prefix + name in paths:
+                    manifest = library.Manifest.parse(fetch(raw_url(full, branch, prefix + name)), name)
+                    break
         except ValueError:
             continue
         game = RemoteGame(full, branch, folder, version, manifest.name,
@@ -142,7 +146,7 @@ def fetch_cover(game, path):
 
 
 def cache_file():
-    return data_dir() / "github-cache.json"
+    return data_dir() / "github-cache-2.json"
 
 
 def cached_games(user):

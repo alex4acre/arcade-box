@@ -45,11 +45,16 @@ def play(gid, folder, manifest):
     env["ARCADE_SAVE_DIR"] = str(saves)
     env["ARCADE_CONTROLS_FILE"] = str(controls_file())
 
+    try:
+        command = platform.command(folder, manifest)
+    except ValueError as e:
+        return str(e)
+
     log_path = logs / f"{gid}.log"
     stopped = False
     with open(log_path, "wb") as log:
         try:
-            game = subprocess.Popen(platform.command(folder, manifest), cwd=folder, env=env,
+            game = subprocess.Popen(command, cwd=folder, env=env,
                                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         except OSError as e:
             return f"Couldn't start: {e.strerror}"

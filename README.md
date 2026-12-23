@@ -15,6 +15,9 @@ cd arcade-box
 ./run.sh
 ```
 
+If you update from a version without MakeCode games, run `./install.sh` once
+more. It adds Node.js and numpy.
+
 The Pi can only download from **public** repositories. No GitHub login is
 stored on it.
 
@@ -81,12 +84,29 @@ When you push a change to GitHub, the game shows **Update** in Get Games. If
 the new version has a typing mistake that Python can spot, Arcade Box says
 which line and keeps the old version.
 
+## MakeCode Arcade games
+
+Arcade Box finds MakeCode Arcade projects on your GitHub by their `pxt.json`.
+They don't need a `game.json` or any other changes. **Install** converts the
+TypeScript to Python on the Pi, and the game runs on Pygame, without a browser.
+The first install also downloads Microsoft's TypeScript compiler (about 12 MB).
+
+A, B, the arrows and saves work as in MakeCode, and the Python it makes is in
+the installed game's `_pygame` folder if you want to read it.
+
+Not everything in MakeCode is covered. If a game uses something that isn't,
+the install stops and names it, with the file and line. Known gaps: pictures
+and maps from the asset editor (`assets.image`), animations, extensions and
+multiplayer. `startEffect` does nothing, and sound effects are close to
+MakeCode's, not identical. `arcadebox/makecode/api.d.ts` lists what works. To
+add something, declare it there and write it in `arcadebox/sdk/makecode.py`.
+
 **Games are programs that run on your computer.** Only use a GitHub name you trust.
 
 ## Adding other platforms
 
 `arcadebox/platforms.py` holds one small class for each kind of game. Add a
-class there for MakeCode, TIC-80 and so on, and games choose it with `"type"`.
+class there for TIC-80 and so on, and games choose it with `"type"`.
 
 ## Files and tests
 

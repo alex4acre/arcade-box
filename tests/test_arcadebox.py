@@ -51,7 +51,7 @@ def test_only_the_games_folder_is_installed():
     ({"game.json": GOOD}, "main.py is missing"),
     ({"main.py": ""}, "game.json is missing"),
     ({"game.json": "{nope", "main.py": ""}, "valid JSON"),
-    ({"game.json": {"name": "M", "type": "makecode"}, "main.py": ""}, "aren't supported yet"),
+    ({"game.json": {"name": "M", "type": "tic80"}, "main.py": ""}, "aren't supported yet"),
     ({"game.json": {"name": "M", "main": "../../evil.py"}, "main.py": ""}, "outside"),
 ])
 def test_bad_update_keeps_old_version(files, problem):

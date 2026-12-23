@@ -6,9 +6,14 @@ if [ "$(id -u)" = 0 ]; then
     echo "Run this without sudo. It asks for your password when it needs it."
     exit 1
 fi
-if ! python3 -c "import pygame" 2>/dev/null; then
+packages=""
+python3 -c "import pygame" 2>/dev/null || packages="$packages python3-pygame"
+# For MakeCode games: numpy makes the sounds, and Node.js runs the converter.
+python3 -c "import numpy" 2>/dev/null || packages="$packages python3-numpy"
+command -v node >/dev/null || command -v nodejs >/dev/null || packages="$packages nodejs"
+if [ -n "$packages" ]; then
     sudo apt-get update
-    sudo apt-get install -y python3-pygame
+    sudo apt-get install -y --no-install-recommends $packages
 fi
 apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 mkdir -p "$apps"

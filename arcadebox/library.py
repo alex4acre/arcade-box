@@ -7,15 +7,18 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from . import makecode
 from .paths import data_dir, read_json, write_json
 from .platforms import PLATFORMS
 
+# What describes a game, in the order we look for it
+MANIFESTS = ("game.json", "pxt.json")
 MAX_UNPACKED = 500 * 1024 * 1024
 
 
 @dataclass
 class Manifest:
-    """What a game's game.json says."""
+    """What a game's game.json, or MakeCode's pxt.json, says."""
     name: str
     description: str
     type: str
@@ -23,11 +26,16 @@ class Manifest:
     image: str
 
     @classmethod
-    def parse(cls, raw):
+    def parse(cls, raw, source="game.json"):
         try:
             data = json.loads(raw)
         except ValueError:
-            raise ValueError("game.json isn't valid JSON")
+            raise ValueError(f"{source} isn't valid JSON")
+        if source == "pxt.json":
+            if not makecode.is_game(data):
+                raise ValueError("this isn't a MakeCode Arcade game")
+            data = {"name": makecode.title(str(data.get("name", ""))), "description": data.get("description"),
+                    "type": "makecode"}
         if not isinstance(data, dict) or not isinstance(data.get("name"), str):
             raise ValueError('game.json needs a "name"')
 
@@ -35,12 +43,22 @@ class Manifest:
             value = data.get(key, default)
             return value if isinstance(value, str) else default
 
+        kind = text("type", "pygame").lower()
         manifest = cls(data["name"].strip()[:60] or "Untitled", text("description", "")[:300],
-                       text("type", "pygame").lower(), text("main", "main.py"), text("image", ""))
+                       kind,
+                       "pxt.json" if kind == "makecode" else text("main", "main.py"), text("image", ""))
         for path in (manifest.main, manifest.image):
             if not inside(path):
                 raise ValueError(f"game.json points outside the game's folder: {path}")
         return manifest
+
+
+def read_manifest(folder):
+    """The manifest of a game on this machine, or None if there isn't one."""
+    for name in MANIFESTS:
+        if (folder / name).is_file():
+            return Manifest.parse((folder / name).read_bytes(), name)
+    return None
 
 
 def inside(path):
@@ -62,7 +80,10 @@ class InstalledGame:
 
     @property
     def cover(self):
-        return self.folder / self.manifest.image if self.manifest.image else None
+        if self.manifest.image:
+            return self.folder / self.manifest.image
+        # MakeCode games take a picture of themselves the first time they're played
+        return data_dir() / "saves" / self.id / "cover.png"
 
 
 def games_dir():
@@ -86,11 +107,13 @@ def recover():
 def installed_games():
     games = []
     for path in games_dir().iterdir():
-        if path.name.startswith(".") or not (path / "files" / "game.json").is_file():
+        if path.name.startswith("."):
             continue
         try:
-            manifest = Manifest.parse((path / "files" / "game.json").read_bytes())
+            manifest = read_manifest(path / "files")
         except (OSError, ValueError):
+            continue
+        if manifest is None:
             continue
         info = read_json(path / "install.json", {})
         games.append(InstalledGame(path.name, path / "files", manifest, info.get("version", "")))
@@ -129,9 +152,9 @@ def install(archive, repo, folder, version):
             unpack(archive, folder, files)
         except zipfile.BadZipFile:
             raise ValueError("the download was damaged. Try again")
-        if not (files / "game.json").is_file():
+        manifest = read_manifest(files)
+        if manifest is None:
             raise ValueError("game.json is missing")
-        manifest = Manifest.parse((files / "game.json").read_bytes())
         platform = PLATFORMS.get(manifest.type)
         if platform is None:
             raise ValueError(f"{manifest.type} games aren't supported yet")

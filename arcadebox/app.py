@@ -149,8 +149,12 @@ class App:
             self.draw_dialog()
         message, color = (self.job.text, ACCENT) if self.job else self.message
         if message:
-            pygame.draw.rect(self.screen, PANEL, (0, H - 54, W, 26))
-            self.text(message, 20, H - 49, 22, color, W - 40)
+            if self.fonts[22].size(message)[0] <= W - 40:
+                pygame.draw.rect(self.screen, PANEL, (0, H - 54, W, 26))
+                self.text(message, 20, H - 49, 22, color)
+            else:
+                pygame.draw.rect(self.screen, PANEL, (0, H - 88, W, 60))
+                self.wrapped(message, 20, H - 84, W - 40, 18, color, lines=3)
         self.text(self.hints(), 20, H - 21, 18, DIM)
         pygame.display.flip()
 
