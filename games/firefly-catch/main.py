@@ -11,7 +11,8 @@ import settings
 
 W, H = 320, 180
 NIGHT, HILL, GRASS = (16, 20, 48), (26, 38, 62), (30, 64, 48)
-GLOW, WASP, GLASS, WHITE = (255, 232, 110), (240, 120, 40), (170, 210, 230), (245, 245, 235)
+GLOW, WASP, WHITE = (255, 232, 110), (240, 120, 40), (245, 245, 235)
+GLASS, PINK = (170, 210, 230), (255, 160, 200)      # the jars of player 1 and player 2
 
 pygame.init()
 screen = pygame.display.set_mode((W, H), pygame.SCALED | pygame.FULLSCREEN)
@@ -47,10 +48,10 @@ def draw_background():
     pygame.draw.rect(screen, GRASS, (0, 164, W, 16))
 
 
-def draw_jar(x, hurt):
+def draw_jar(x, hurt, color):
     if hurt % 8 < 4:
-        pygame.draw.rect(screen, GLASS, (x - 10, 146, 20, 20), 2, border_radius=4)
-        pygame.draw.rect(screen, GLASS, (x - 12, 143, 24, 4), border_radius=2)
+        pygame.draw.rect(screen, color, (x - 10, 146, 20, 20), 2, border_radius=4)
+        pygame.draw.rect(screen, color, (x - 12, 143, 24, 4), border_radius=2)
 
 
 def draw_bug(bug):
@@ -83,14 +84,19 @@ def show_message(title, lines):
 
 
 def play_round():
-    x, score, lives, hurt, bugs = W / 2, 0, settings.LIVES, 0, []
+    """Returns each player's score. Player 2 joins by moving."""
+    jars = [{"player": controls.players[0], "x": W / 2, "score": 0, "lives": settings.LIVES, "hurt": 0}]
+    bugs, two = [], controls.players[1]
     for frame in range(settings.SECONDS * 60):
         controls.update(pygame.event.get())
         if controls.quit:
             break
-        speed = settings.DASH_SPEED if controls.held("a") else settings.PLAYER_SPEED
-        x = max(12, min(W - 12, x + controls.x * speed))
-        hurt = max(0, hurt - 1)
+        if len(jars) == 1 and (two.x or two.pressed("a")):
+            jars.append({"player": two, "x": W / 2, "score": 0, "lives": settings.LIVES, "hurt": 0})
+        for jar in jars:
+            speed = settings.DASH_SPEED if jar["player"].held("a") else settings.PLAYER_SPEED
+            jar["x"] = max(12, min(W - 12, jar["x"] + jar["player"].x * speed))
+            jar["hurt"] = max(0, jar["hurt"] - 1)
 
         if frame % settings.BUG_EVERY == 0:
             wasp = random.randrange(100) < settings.WASP_CHANCE
@@ -98,41 +104,58 @@ def play_round():
         for bug in bugs[:]:
             bug["y"] += settings.WASP_SPEED if bug["wasp"] else settings.FIREFLY_SPEED
             bug["x"] += math.sin(bug["y"] / 12) * 0.8
-            if abs(bug["x"] - x) < 15 and 138 < bug["y"] < 164:
-                if not bug["wasp"]:
-                    score += 1
-                    bugs.remove(bug)
-                elif not hurt:
-                    lives -= 1
-                    hurt = 60
-                    bugs.remove(bug)
-            elif bug["y"] > H:
+            if bug["y"] > H:
                 bugs.remove(bug)
-        if lives <= 0:
+            # the closest jar gets it
+            for jar in sorted(jars, key=lambda jar: abs(bug["x"] - jar["x"])):
+                if jar["lives"] > 0 and abs(bug["x"] - jar["x"]) < 15 and 138 < bug["y"] < 164:
+                    if not bug["wasp"]:
+                        jar["score"] += 1
+                    elif jar["hurt"]:
+                        continue
+                    else:
+                        jar["lives"] -= 1
+                        jar["hurt"] = 60
+                    bugs.remove(bug)
+                    break
+        if all(jar["lives"] <= 0 for jar in jars):
             break
 
         draw_background()
         for bug in bugs:
             draw_bug(bug)
-        draw_jar(x, hurt)
-        write(f"Score {score}", small, 34, 4)
+        for jar, color in zip(jars, (GLASS, PINK)):
+            if jar["lives"] > 0:
+                draw_jar(jar["x"], jar["hurt"], color)
         write(f"Time {settings.SECONDS - frame // 60}", small, W // 2, 4)
-        write(f"Lives {lives}", small, W - 34, 4)
+        if len(jars) == 1:
+            write(f"Score {jars[0]['score']}", small, 34, 4)
+            write(f"Lives {jars[0]['lives']}", small, W - 34, 4)
+            if two.connected:
+                write("Player 2: move to join!", small, W // 2, 18, PINK)
+        else:
+            for jar, color, middle in zip(jars, (GLASS, PINK), (52, W - 52)):
+                write(f"Score {jar['score']}  Lives {jar['lives']}", small, middle, 4, color)
         write(f"FPS {clock.get_fps():.0f}", small, W - 26, H - 12)
         pygame.display.flip()
         clock.tick(60)
-    return score
+    return [jar["score"] for jar in jars]
 
 
 best = load_best()
 playing = show_message("Firefly Catch", ["Catch fireflies, dodge wasps", "Hold A to dash", "", f"Best: {best}", "A: start   B: leave"])
 while playing:
-    score = play_round()
+    scores = play_round()
     if controls.quit:
         break
+    score = max(scores)
     title = "New best!" if score > best else "Nice catching!"
+    caught = f"You caught {score}"
+    if len(scores) == 2:
+        caught = f"Player 1: {scores[0]}   Player 2: {scores[1]}"
+        title = "It's a tie!" if scores[0] == scores[1] else f"Player {1 if scores[0] > scores[1] else 2} wins!"
     if score > best:
         best = score
         save_file.write_text(str(best))
-    playing = show_message(title, [f"You caught {score}", f"Best: {best}", "", "A: play again   B: leave"])
+    playing = show_message(title, [caught, f"Best: {best}", "", "A: play again   B: leave"])
 pygame.quit()

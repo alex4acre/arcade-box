@@ -45,6 +45,16 @@ in the middle of an update.
 | Pause menu, with **Exit game** (MakeCode games) | Tab | Press MENU |
 | Leave any game | Esc (in games that use `Controls`) | Hold MENU for 2 seconds |
 
+### Two players
+
+Pair both Joy-Cons and press a button on each, so Arcade Box can ask for its
+controls. A left and a right one are set up separately. **Settings > Player 1**
+shows who is player 1, and swaps them. In menus and games for one player, every
+controller works.
+
+On a keyboard, player 2 moves with I J K L, and U and O are A and B. To try it,
+play Firefly Catch: player 2 joins by moving.
+
 ## Make a game
 
 A game is a folder with a `game.json` in it. It can be a whole repository, or
@@ -84,6 +94,9 @@ while not controls.quit:
     clock.tick(60)
 ```
 
+For two players, use `controls.players[0]` and `controls.players[1]`. Each has
+`x`, `y`, `pressed("a")` and `held("a")` of its own, and `connected`.
+
 Try it without installing it: `./run.sh --play path/to/my-game`
 
 Save high scores in the folder named by the `ARCADE_SAVE_DIR` environment
@@ -109,7 +122,8 @@ the installed game's `_pygame` folder if you want to read it.
 Not everything in MakeCode is covered. If a game uses something that isn't,
 the install stops and names it, with the file and line. Known gaps: pictures
 and maps from the asset editor (`assets.image`), animations, extensions and
-multiplayer. `startEffect` does nothing, and sound effects are close to
+the Multiplayer blocks (`mp`). Two players work with the **player 2** blocks in
+Controller and Info (`controller.player2`, `info.player2`). `startEffect` does nothing, and sound effects are close to
 MakeCode's, not identical. `arcadebox/makecode/api.d.ts` lists what works. To
 add something, declare it there and write it in `arcadebox/sdk/makecode.py`.
 

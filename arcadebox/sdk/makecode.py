@@ -488,6 +488,7 @@ class _Runtime:
         self.map = None
         self.score, self.life, self.countdown = None, None, None
         self.show_score = self.show_life = True
+        self.others = []        # the scores of players 2 to 4
         self.life_zero = self.countdown_end = None
         self.over_messages = {}
         self.frames = 0
@@ -610,15 +611,32 @@ class _Button:
             _start(handler)
 
 
-class controller:
-    A, B, up, down = _Button("a"), _Button("b"), _Button("up"), _Button("down")
-    left, right, menu = _Button("left"), _Button("right"), _Button("menu")
-    buttons = [A, B, up, down, left, right, menu]
-    moving = []         # [sprite, vx, vy, was moving]
+class ControllerButton:
+    Left, Up, Right, Down, A, B = range(1, 7)
 
-    @staticmethod
-    def moveSprite(sprite, vx=100, vy=100):
-        for m in controller.moving:
+
+class _Controller:
+    """One player's buttons."""
+
+    def __init__(self):
+        self.A, self.B, self.up, self.down = _Button("a"), _Button("b"), _Button("up"), _Button("down")
+        self.left, self.right, self.menu = _Button("left"), _Button("right"), _Button("menu")
+        self.buttons = [self.left, self.up, self.right, self.down, self.A, self.B, self.menu]
+        self.moving = []        # [sprite, vx, vy, was moving]
+
+    def clear(self):
+        for button in self.buttons:
+            button.handlers = {0: [], 1: [], 2: []}
+        self.moving = []
+
+    def isPressed(self, button):
+        return self.buttons[button - 1].down
+
+    def onButtonEvent(self, button, event, handler):
+        self.buttons[button - 1].onEvent(event, handler)
+
+    def moveSprite(self, sprite, vx=100, vy=100):
+        for m in self.moving:
             if m[0] is sprite:
                 if m[1] and not vx:
                     sprite.vx = 0
@@ -626,22 +644,19 @@ class controller:
                     sprite.vy = 0
                 m[1], m[2] = vx, vy
                 return
-        controller.moving.append([sprite, vx, vy, False])
+        self.moving.append([sprite, vx, vy, False])
 
-    @staticmethod
-    def dx(step=100):
-        return (controller.right.down - controller.left.down) * step * FRAME
+    def dx(self, step=100):
+        return (self.right.down - self.left.down) * step * FRAME
 
-    @staticmethod
-    def dy(step=100):
-        return (controller.down.down - controller.up.down) * step * FRAME
+    def dy(self, step=100):
+        return (self.down.down - self.up.down) * step * FRAME
 
-    @staticmethod
-    def move():
-        x = controller.right.down - controller.left.down
-        y = controller.down.down - controller.up.down
-        controller.moving = [m for m in controller.moving if not m[0].gone]
-        for m in controller.moving:
+    def move(self):
+        x = self.right.down - self.left.down
+        y = self.down.down - self.up.down
+        self.moving = [m for m in self.moving if not m[0].gone]
+        for m in self.moving:
             sprite, vx, vy, was_moving = m
             if x or y or was_moving:
                 slower = math.sqrt(0.5) if x and y and vx and vy else 1
@@ -650,6 +665,12 @@ class controller:
                 if vy:
                     sprite.vy = y * vy * slower
             m[3] = bool(x or y)
+
+
+# As in MakeCode, controller.A is player 1's A button.
+controller = _Controller()
+_controllers = [controller, _Controller(), _Controller(), _Controller()]
+controller.player1, controller.player2, controller.player3, controller.player4 = _controllers
 
 
 # ------------------------------------------------------------ sprites
@@ -1144,14 +1165,41 @@ def _draw_info(target):
         target.fillRect(x, 0, len(text) * 6 + 2, 11, 3)
         target.fillRect(x + (x > 0), 0, len(text) * 6 + 1, 10, 1)
         target.print(text, x + (2 if x else 1), 1, 3)
-    if rt.score is not None and rt.show_score:
+    others = _scoring_players()
+    if others:
+        _draw_player(target, 1, rt.score if rt.show_score else None, rt.life if rt.show_life else None)
+        for p in others:
+            _draw_player(target, p.number, p._score, p._life)
+    elif rt.score is not None and rt.show_score:
         text = mc_str(int(rt.score))
         label(text, W - len(text) * 6 - 2)
-    if rt.life is not None and rt.show_life:
+    if rt.life is not None and rt.show_life and not others:
         label("Life " + mc_str(int(rt.life)), 0)
     if rt.countdown is not None:
         text = mc_str(math.ceil(max(0, rt.countdown - _now()) / 1000))
         label(text, W // 2 - len(text) * 3)
+
+
+def _draw_player(target, number, score, life):
+    """A player's score and lives, in their own corner and color."""
+    lines = [] if score is None else [mc_str(int(score))]
+    if life is not None:
+        lines.append("Life " + mc_str(int(life)))
+    if not lines:
+        return
+    font = image.font5
+    right, low = number in (2, 4), number > 2
+    width = max(len(t) for t in lines) * font.charWidth + 3
+    height = len(lines) * (font.charHeight + 1) + 3
+    x, y = W - width if right else 0, H - height if low else 0
+    color = {1: 2, 2: 8, 3: 4, 4: 7}[number]
+    tag = font.charWidth + 1
+    target.fillRect(x - tag + 1 if right else x, y, width + tag - 1, height, 1)
+    target.fillRect(x + 1, y + 1, width - 2, height - 2, color)
+    for i, text in enumerate(lines):
+        left = x + width - len(text) * font.charWidth - 1 if right else x + 2
+        target.print(text, left, y + 2 + i * (font.charHeight + 1), 1, font)
+    target.print(str(number), x - tag + 2 if right else x + width, y + (height - font.charHeight) // 2, color, font)
 
 
 # ------------------------------------------------------------ dialogs
@@ -1365,6 +1413,10 @@ class info:
         rt.life = info.life() + n
 
     @staticmethod
+    def hasLife():
+        return rt.life is not None
+
+    @staticmethod
     def showLife(on):
         rt.show_life = on
 
@@ -1385,10 +1437,70 @@ class info:
         rt.countdown_end = handler
 
 
+class _PlayerInfo:
+    """The score and lives of player 2, 3 or 4. Player 1's are in info."""
+
+    def __init__(self, number):
+        self.number = number
+        self._score = self._life = self._zero = None
+
+    def score(self):
+        self._score = self._score or 0
+        return self._score
+
+    def setScore(self, n):
+        self._score = n
+
+    def changeScoreBy(self, n):
+        self._score = self.score() + n
+
+    def life(self):
+        return 3 if self._life is None else self._life
+
+    def setLife(self, n):
+        self._life = n
+
+    def changeLifeBy(self, n):
+        self._life = self.life() + n
+
+    def hasLife(self):
+        return self._life is not None
+
+    def onLifeZero(self, handler):
+        self._zero = handler
+
+
+class _PlayerNow:
+    """info.player2 and so on: always the ones in the game being played now."""
+
+    def __init__(self, index):
+        self._index = index
+
+    def __getattr__(self, name):
+        return getattr(rt.others[self._index], name)
+
+
+info.player1 = info
+info.player2, info.player3, info.player4 = (_PlayerNow(i) for i in range(3))
+
+
+def _scoring_players():
+    """The players 2 to 4 that have a score or lives, if any."""
+    return [p for p in rt.others if p._score is not None or p._life is not None]
+
+
 def _check_info():
+    others = _scoring_players()
     if rt.life is not None and rt.life <= 0:
         rt.life = None
-        _start(rt.life_zero or (lambda: game.gameOver(False)))
+        # With more players, losing one doesn't end the game by itself.
+        if rt.life_zero or not others:
+            _start(rt.life_zero or (lambda: game.gameOver(False)))
+    for p in others:
+        if p._life is not None and p._life <= 0:
+            p._life = None
+            if p._zero:
+                _start(p._zero)
     if rt.countdown is not None and _now() >= rt.countdown:
         rt.countdown = None
         _start(rt.countdown_end or (lambda: game.gameOver(False)))
@@ -1587,7 +1699,8 @@ class music:
 # ------------------------------------------------------------ the main loop
 
 def _update(dt):
-    controller.move()
+    for player in _controllers:
+        player.move()
     _move_sprites(dt)
     _check_info()
     for update in list(rt.updates):
@@ -1664,9 +1777,9 @@ def _play(folder, files, display, controls):
     global rt, screen
     rt = _Runtime()
     rt.dialog_closed = False
-    for button in controller.buttons:
-        button.handlers = {0: [], 1: [], 2: []}
-    controller.moving = []
+    rt.others = [_PlayerInfo(n) for n in (2, 3, 4)]
+    for player in _controllers:
+        player.clear()
     screen = Image(W, H)
     names = {k: v for k, v in globals().items() if not k.startswith("_") and k not in PRIVATE}
     names["__name__"] = "game"
@@ -1676,6 +1789,8 @@ def _play(folder, files, display, controls):
             path = folder / file
             exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), names)
     _start(load)
+    # In a game for one, any controller will do.
+    together = not any(re.search(r"\bcontroller\.player[234]\b", (folder / f).read_text(encoding="utf-8")) for f in files)
     cover = Path(os.environ["ARCADE_SAVE_DIR"]) / "cover.png" if "ARCADE_SAVE_DIR" in os.environ else None
 
     next_frame = _clock()
@@ -1690,12 +1805,15 @@ def _play(folder, files, display, controls):
 
         controls.update(pygame.event.get())
         # As in MakeCode, a game can use the menu button for itself instead.
-        if controls.pressed("menu") and not any(controller.menu.handlers.values()):
+        if controls.pressed("menu") and not any(any(p.menu.handlers.values()) for p in _controllers):
             _pause_menu(display, controls)
             continue
-        for button in controller.buttons:
-            down = controls.held(button.name) or controls.pressed(button.name)
-            button.update(down, events=rt.dialog is None)
+        for player, pressing in zip(_controllers, controls.players):
+            if together and player is controller:
+                pressing = controls
+            for button in player.buttons:
+                down = pressing.held(button.name) or pressing.pressed(button.name)
+                button.update(down, events=rt.dialog is None)
         if not rt.updating:
             rt.updating = _start(_keep_updating)
         rt.frames += 1

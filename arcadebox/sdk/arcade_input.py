@@ -10,12 +10,24 @@
             jump()
 
 Buttons are "up", "down", "left", "right", "a", "b" and "menu".
+
+controls listens to every controller at once. For two players, ask each one:
+
+    one, two = controls.players[0], controls.players[1]
+    two.x, two.y, two.pressed("a"), two.held("b")
+    two.connected                           # is there a second controller?
+
+On a keyboard, player 2 moves with I J K L, and U and O are A and B.
 Arcade Box makes this file available to every game it starts.
 """
 import json
 import os
 
-import pygame
+# SDL can join a left and a right Joy-Con into one big controller. Here each is
+# its own. This has to be set before pygame looks for controllers.
+os.environ.setdefault("SDL_JOYSTICK_HIDAPI_COMBINE_JOY_CONS", "0")
+
+import pygame  # noqa: E402
 
 ACTIONS = ("up", "down", "left", "right", "a", "b", "menu")
 
@@ -27,6 +39,16 @@ KEYS = {
     "a": (pygame.K_z, pygame.K_SPACE, pygame.K_RETURN),
     "b": (pygame.K_x, pygame.K_BACKSPACE),
     "menu": (pygame.K_TAB,),
+}
+
+PLAYERS = 4
+KEYS_2 = {
+    "up": (pygame.K_i,),
+    "down": (pygame.K_k,),
+    "left": (pygame.K_j,),
+    "right": (pygame.K_l,),
+    "a": (pygame.K_u,),
+    "b": (pygame.K_o,),
 }
 
 # Used until a controller has been through "Controller setup".
@@ -80,67 +102,22 @@ def input_active(stick, source):
     return False
 
 
-class Controls:
-    def __init__(self, mapping_file=None, escape_quits=True):
-        if not pygame.joystick.get_init():
-            pygame.joystick.init()
-        self.mapping_file = mapping_file or os.environ.get("ARCADE_CONTROLS_FILE")
-        self.escape_quits = escape_quits
-        self.quit = False
+class Buttons:
+    """What one player is pressing."""
+
+    def __init__(self):
+        self.stick = None
         self._held = set()
         self._pressed = set()
-        self._first = True
-        self.reload()
 
-    def reload(self):
-        """Look again for controllers and their saved setup."""
-        self.mappings = load_mappings(self.mapping_file)
-        self.sticks = open_sticks()
-
-    def wait_for_release(self):
-        """Ignore anything held down right now until it's pressed again."""
-        self._first = True
-
-    def mapping_for(self, stick):
-        return self.mappings.get(stick.get_guid(), DEFAULT_MAPPING)
-
-    def update(self, events, keyboard=True):
-        tapped = set()
-        for event in events:
-            if event.type == pygame.QUIT:
-                self.quit = True
-            elif event.type == pygame.KEYDOWN and keyboard:
-                if event.key == pygame.K_ESCAPE:
-                    if self.escape_quits:
-                        self.quit = True
-                    else:
-                        tapped.add("b")
-                tapped.update(a for a, keys in KEYS.items() if event.key in keys)
-            elif event.type in (pygame.JOYDEVICEADDED, pygame.JOYDEVICEREMOVED):
-                self.reload()
-
-        held = set()
-        if keyboard:
-            state = pygame.key.get_pressed()
-            held.update(a for a, keys in KEYS.items() if any(state[k] for k in keys))
-        for stick in self.sticks:
-            mapping = self.mapping_for(stick)
-            held.update(a for a, source in mapping.items() if input_active(stick, source))
-            if stick.get_guid() not in self.mappings:
-                held.update(self._default_dpad(stick))
-
+    def _set(self, held, tapped, first):
         # A button still down from the previous screen isn't a new press.
-        self._pressed = set() if self._first else (held - self._held) | tapped
+        self._pressed = set() if first else (held - self._held) | tapped
         self._held = held
-        self._first = False
 
-    @staticmethod
-    def _default_dpad(stick):
-        if not stick.get_numhats():
-            return set()
-        x, y = stick.get_hat(0)
-        names = {(-1, 0): "left", (1, 0): "right"}.get((x, 0)), {1: "up", -1: "down"}.get(y)
-        return {n for n in names if n}
+    @property
+    def connected(self):
+        return self.stick is not None
 
     def pressed(self, action):
         return action in self._pressed
@@ -155,3 +132,97 @@ class Controls:
     @property
     def y(self):
         return ("down" in self._held) - ("up" in self._held)
+
+
+def _identity(stick):
+    get = getattr(stick, "get_instance_id", None)
+    return get() if get else id(stick)
+
+
+class Controls(Buttons):
+    """Everybody's buttons together, and each player's in players."""
+
+    def __init__(self, mapping_file=None, escape_quits=True):
+        super().__init__()
+        if not pygame.joystick.get_init():
+            pygame.joystick.init()
+        self.mapping_file = mapping_file or os.environ.get("ARCADE_CONTROLS_FILE")
+        self.escape_quits = escape_quits
+        self.quit = False
+        self.players = [Buttons() for _ in range(PLAYERS)]
+        self._kinds = [None] * PLAYERS      # the kind of controller each player had last
+        self._first = True
+        self.reload()
+
+    def reload(self):
+        """Look again for controllers and their saved setup."""
+        self.mappings = load_mappings(self.mapping_file)
+        self.sticks = open_sticks()
+        self._seat()
+
+    def _seat(self):
+        """Give each controller to a player. Nobody moves up when one drops out."""
+        here = {_identity(s): s for s in self.sticks}
+        for player in self.players:
+            player.stick = here.pop(_identity(player.stick), None) if player.stick else None
+        # Player 1's choice goes first, then controllers that have been set up.
+        chosen = self.mappings.get("player1")
+        new = sorted(here.values(), key=lambda s: (s.get_guid() != chosen, s.get_guid() not in self.mappings))
+        for stick in new:
+            free = [i for i, p in enumerate(self.players) if not p.stick]
+            if not free:
+                break
+            seat = next((i for i in free if self._kinds[i] == stick.get_guid()), free[0])
+            self.players[seat].stick = stick
+            self._kinds[seat] = stick.get_guid()
+
+    def wait_for_release(self):
+        """Ignore anything held down right now until it's pressed again."""
+        self._first = True
+
+    def mapping_for(self, stick):
+        return self.mappings.get(stick.get_guid(), DEFAULT_MAPPING)
+
+    def update(self, events, keyboard=True):
+        tapped, tapped_2 = set(), set()
+        for event in events:
+            if event.type == pygame.QUIT:
+                self.quit = True
+            elif event.type == pygame.KEYDOWN and keyboard:
+                if event.key == pygame.K_ESCAPE:
+                    if self.escape_quits:
+                        self.quit = True
+                    else:
+                        tapped.add("b")
+                tapped.update(a for a, keys in KEYS.items() if event.key in keys)
+                tapped_2.update(a for a, keys in KEYS_2.items() if event.key in keys)
+            elif event.type in (pygame.JOYDEVICEADDED, pygame.JOYDEVICEREMOVED):
+                self.reload()
+
+        keys_1, keys_2 = set(), set()
+        if keyboard:
+            state = pygame.key.get_pressed()
+            keys_1 = {a for a, keys in KEYS.items() if any(state[k] for k in keys)}
+            keys_2 = {a for a, keys in KEYS_2.items() if any(state[k] for k in keys)}
+        by_stick = {_identity(s): self._stick_held(s) for s in self.sticks}
+        self._set(keys_1.union(*by_stick.values()), tapped, self._first)
+        for i, player in enumerate(self.players):
+            held = set(by_stick.get(_identity(player.stick), ())) if player.stick else set()
+            if i < 2:
+                held |= (keys_1, keys_2)[i]
+            player._set(held, (tapped, tapped_2)[i] if i < 2 else set(), self._first)
+        self._first = False
+
+    def _stick_held(self, stick):
+        held = {a for a, source in self.mapping_for(stick).items() if input_active(stick, source)}
+        if stick.get_guid() not in self.mappings:
+            held |= self._default_dpad(stick)
+        return held
+
+    @staticmethod
+    def _default_dpad(stick):
+        if not stick.get_numhats():
+            return set()
+        x, y = stick.get_hat(0)
+        names = {(-1, 0): "left", (1, 0): "right"}.get((x, 0)), {1: "up", -1: "down"}.get(y)
+        return {n for n in names if n}

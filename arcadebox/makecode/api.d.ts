@@ -120,11 +120,30 @@ declare namespace image {
 }
 
 declare enum ControllerButtonEvent { Pressed, Released, Repeated }
+declare enum ControllerButton { Left = 1, Up, Right, Down, A, B }
 declare namespace controller {
     interface Button {
         isPressed(): boolean
         onEvent(event: ControllerButtonEvent, handler: () => void): void
     }
+    interface Controller {
+        A: Button
+        B: Button
+        up: Button
+        down: Button
+        left: Button
+        right: Button
+        menu: Button
+        isPressed(button: ControllerButton): boolean
+        onButtonEvent(button: ControllerButton, event: ControllerButtonEvent, handler: () => void): void
+        moveSprite(s: Sprite, vx?: number, vy?: number): void
+        dx(step?: number): number
+        dy(step?: number): number
+    }
+    const player1: Controller
+    const player2: Controller
+    const player3: Controller
+    const player4: Controller
     const A: Button
     const B: Button
     const up: Button
@@ -234,6 +253,20 @@ declare namespace game {
 }
 
 declare namespace info {
+    interface PlayerInfo {
+        score(): number
+        setScore(n: number): void
+        changeScoreBy(n: number): void
+        life(): number
+        setLife(n: number): void
+        changeLifeBy(n: number): void
+        hasLife(): boolean
+        onLifeZero(handler: () => void): void
+    }
+    const player1: PlayerInfo
+    const player2: PlayerInfo
+    const player3: PlayerInfo
+    const player4: PlayerInfo
     function score(): number
     function setScore(n: number): void
     function changeScoreBy(n: number): void

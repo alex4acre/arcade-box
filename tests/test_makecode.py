@@ -199,6 +199,55 @@ def test_github_finds_arcade_projects_only(monkeypatch):
     assert scan("bit/pxt.json") == []
 
 
+TWO = """
+import sys
+import makecode as m
+from arcade_input import Controls
+
+class Fake(Controls):
+    n = 0
+    def update(self, events):
+        self.n += 1
+        self.players[0]._held = {"right"} if self.n > 5 else set()
+        self.players[1]._held = {"left", "a"} if self.n > 5 else set()
+        self._held = self.players[0]._held | self.players[1]._held
+        if self.n > 60:
+            self.quit = True
+m.Controls = Fake
+m.run("_pygame", ["main.py"])
+"""
+
+
+@pytest.mark.parametrize("two", [True, False])
+def test_two_players(install, home, two):
+    game = install("""
+        let one = sprites.create(image.create(4, 4), SpriteKind.Player)
+        controller.moveSprite(one, 60, 0)
+        controller.A.onEvent(ControllerButtonEvent.Pressed, () => { settings.writeNumber("a1", 1) })
+        game.onUpdate(() => { settings.writeNumber("x1", one.x) })
+    """ + ("""
+        let two = sprites.create(image.create(4, 4), SpriteKind.Player)
+        controller.player2.moveSprite(two, 60, 0)
+        controller.player2.onButtonEvent(ControllerButton.A, ControllerButtonEvent.Pressed, () => {
+            settings.writeNumber("a2", 1)
+            info.player2.changeLifeBy(-3)
+        })
+        info.player1.setScore(4)
+        info.player2.setScore(12)
+        info.player2.onLifeZero(() => { settings.writeNumber("out", info.player2.score()) })
+        game.onUpdate(() => { settings.writeNumber("x2", two.x) })
+    """ if two else ""))
+    (game.folder / "main.py").write_text(TWO)
+    game.manifest.type, game.manifest.main = "pygame", "main.py"
+    saved, error = run(game, home)
+    assert error == ""
+    if two:
+        assert saved["x1"] > 90 and saved["x2"] < 70 and saved["a2"] == 1 and "a1" not in saved
+        assert saved["out"] == 12
+    else:
+        assert saved["a1"] == 1, "any controller plays a game for one"
+
+
 PAUSED = """
 import sys, types
 import pygame, makecode as m

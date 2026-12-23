@@ -252,6 +252,7 @@ class App:
         rows = [
             ("GitHub name", self.user or "not set", self.edit_name),
             ("Controller setup", "", self.setup_controller),
+            *self.player_rows(),
             ("Start when the Pi turns on", "On" if system.autostart_on() else "Off", self.toggle_autostart),
             ("Update and restart", "Ready" if self.update_ready else "", self.update_app),
         ]
@@ -262,6 +263,25 @@ class App:
                              self.toggle_pi_restart))
                 rows.append(("Pi updates last ran", self.pi.last or "Not yet", self.about_pi_updates))
         return rows + [("Exit to desktop", "", self.close)]
+
+    def player_rows(self):
+        """Who is player 1, once there are two controllers."""
+        one, two = self.controls.players[:2]
+        if not two.connected or not one.connected:
+            return []
+        return [("Player 1  (A: swap)", one.stick.get_name()[:32], self.swap_players)]
+
+    def swap_players(self):
+        sticks = [p.stick for p in self.controls.players if p.connected]
+        other = next((s for s in sticks[1:] if s.get_guid() != sticks[0].get_guid()), None)
+        if other is None:
+            return self.say("These two look the same to Arcade Box. Swap by trading controllers.")
+        mappings = load_mappings(controls_file())
+        mappings["player1"] = other.get_guid()
+        write_json(controls_file(), mappings)
+        self.controls = Controls(controls_file(), escape_quits=False)
+        one, two = self.controls.players[:2]
+        self.say(f"Player 1: {one.stick.get_name()}.  Player 2: {two.stick.get_name()}.", GOOD)
 
     def draw_settings(self):
         self.draw_list([(label, note, ACCENT) for label, note, _ in self.settings_rows()], 616)

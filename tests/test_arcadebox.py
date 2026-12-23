@@ -206,6 +206,41 @@ def test_press_and_hold(stick):
     assert not controls.pressed("a") and controls.held("a")
 
 
+def test_two_players(monkeypatch):
+    pygame.display.init()
+    pygame.display.set_mode((10, 10))
+    left, right, new = FakeStick("left"), FakeStick("right"), FakeStick("left")
+    sticks = [left, right]
+    monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: list(sticks))
+    controls = Controls()
+    one, two = controls.players[:2]
+    controls.update([])
+    right.buttons[0], left.axes[0] = 1, -1.0
+    controls.update([])
+    assert two.pressed("a") and not two.x and not one.held("a") and one.x == -1
+    assert controls.pressed("a") and controls.x == -1, "everybody together"
+
+    # Player 1's controller goes to sleep and comes back.
+    sticks[:] = [right]
+    controls.update([pygame.event.Event(pygame.JOYDEVICEREMOVED)])
+    assert not one.connected and one.x == 0 and two.held("a") and not two.pressed("a")
+    sticks[:] = [right, new]
+    controls.update([pygame.event.Event(pygame.JOYDEVICEADDED)])
+    assert one.stick is new and two.stick is right
+
+
+def test_two_players_on_a_keyboard(monkeypatch):
+    pygame.display.init()
+    pygame.display.set_mode((10, 10))
+    monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: [])
+    controls = Controls()
+    controls.update([])
+    controls.update([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_u)])
+    assert controls.players[1].pressed("a") and not controls.players[0].pressed("a")
+    controls.update([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_z)])
+    assert controls.players[0].pressed("a") and not controls.players[1].pressed("a")
+
+
 # --- the app ---------------------------------------------------------------
 
 @pytest.fixture
@@ -416,6 +451,22 @@ def test_games_are_checked_in_the_background(app, monkeypatch):
     look()
     app.check_for_games()
     assert len(looks) == 2 and not app.message[0] and app.running
+
+
+def test_swap_players(app, stick, monkeypatch):
+    def players():
+        return [r for r in app.settings_rows() if r[0].startswith("Player 1")]
+    assert not players(), "only with two controllers"
+    other = FakeStick("other")
+    monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: [stick, other])
+    app.controls.reload()
+    for expected in (other, stick):
+        players()[0][2]()
+        assert app.controls.players[0].stick is expected
+        app.frame()
+    other.guid = stick.guid
+    players()[0][2]()
+    assert "same" in app.message[0]
 
 
 # --- the Pi's own updates --------------------------------------------------
