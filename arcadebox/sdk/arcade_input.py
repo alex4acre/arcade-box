@@ -9,7 +9,9 @@
         if controls.pressed("a"):           # just pressed this frame
             jump()
 
-Buttons are "up", "down", "left", "right", "a", "b" and "menu".
+Buttons are "up", "down", "left", "right", "a", "b" and "menu". Many controllers,
+Joy-Cons included, also have "x", "y", "l" and "r", but not all, so games should
+work without them: controls.has("x") says whether it was set up.
 
 controls listens to every controller at once. For two players, ask each one:
 
@@ -30,6 +32,7 @@ os.environ.setdefault("SDL_JOYSTICK_HIDAPI_COMBINE_JOY_CONS", "0")
 import pygame  # noqa: E402
 
 ACTIONS = ("up", "down", "left", "right", "a", "b", "menu")
+EXTRAS = ("x", "y", "l", "r")       # nice to have
 
 KEYS = {
     "up": (pygame.K_UP, pygame.K_w),
@@ -39,6 +42,10 @@ KEYS = {
     "a": (pygame.K_z, pygame.K_SPACE, pygame.K_RETURN),
     "b": (pygame.K_x, pygame.K_BACKSPACE),
     "menu": (pygame.K_TAB,),
+    "x": (pygame.K_c,),
+    "y": (pygame.K_v,),
+    "l": (pygame.K_q,),
+    "r": (pygame.K_e,),
 }
 
 PLAYERS = 4
@@ -49,6 +56,10 @@ KEYS_2 = {
     "right": (pygame.K_l,),
     "a": (pygame.K_u,),
     "b": (pygame.K_o,),
+    "x": (pygame.K_n,),
+    "y": (pygame.K_m,),
+    "l": (pygame.K_y,),
+    "r": (pygame.K_p,),
 }
 
 # Used until a controller has been through "Controller setup".
@@ -107,6 +118,7 @@ class Buttons:
 
     def __init__(self):
         self.stick = None
+        self._extras = set()    # which of the extra buttons this controller has
         self._held = set()
         self._pressed = set()
 
@@ -118,6 +130,9 @@ class Buttons:
     @property
     def connected(self):
         return self.stick is not None
+
+    def has(self, action):
+        return action in ACTIONS or action in self._extras
 
     def pressed(self, action):
         return action in self._pressed
@@ -175,6 +190,9 @@ class Controls(Buttons):
             seat = next((i for i in free if self._kinds[i] == stick.get_guid()), free[0])
             self.players[seat].stick = stick
             self._kinds[seat] = stick.get_guid()
+        for player in self.players:
+            player._extras = {a for a in EXTRAS if a in self.mapping_for(player.stick)} if player.stick else set()
+        self._extras = set().union(*(p._extras for p in self.players))
 
     def wait_for_release(self):
         """Ignore anything held down right now until it's pressed again."""

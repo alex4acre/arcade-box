@@ -52,7 +52,12 @@ controls. A left and a right one are set up separately. **Settings > Player 1**
 shows who is player 1, and swaps them. In menus and games for one player, every
 controller works.
 
-On a keyboard, player 2 moves with I J K L, and U and O are A and B. To try it,
+Controller setup also asks for X, Y and the shoulder buttons (SL and SR on a
+sideways Joy-Con). Games can use them as shortcuts. Press A to leave them out.
+A controller set up before these existed needs **Controller setup** once more.
+
+On a keyboard, player 2 moves with I J K L, and U and O are A and B. X, Y, L
+and R are C, V, Q, E for player 1 and N, M, Y, P for player 2. To try it,
 play Firefly Catch: player 2 joins by moving.
 
 ## Make a game
@@ -95,7 +100,8 @@ while not controls.quit:
 ```
 
 For two players, use `controls.players[0]` and `controls.players[1]`. Each has
-`x`, `y`, `pressed("a")` and `held("a")` of its own, and `connected`.
+`x`, `y`, `pressed("a")` and `held("a")` of its own, and `connected`. The extra
+buttons are `"x"`, `"y"`, `"l"` and `"r"`; check `has("x")` first.
 
 Try it without installing it: `./run.sh --play path/to/my-game`
 
@@ -126,6 +132,16 @@ the Multiplayer blocks (`mp`). Two players work with the **player 2** blocks in
 Controller and Info (`controller.player2`, `info.player2`). `startEffect` does nothing, and sound effects are close to
 MakeCode's, not identical. `arcadebox/makecode/api.d.ts` lists what works. To
 add something, declare it there and write it in `arcadebox/sdk/makecode.py`.
+
+MakeCode has no X, Y, L or R. A game can still use them on Arcade Box by adding
+this. In MakeCode it does nothing, and Arcade Box fills it in. Player 1 is 0.
+
+```ts
+namespace ArcadeBox {
+    export function has(player: number, button: string): boolean { return false }
+    export function held(player: number, button: string): boolean { return false }
+}
+```
 
 **Games are programs that run on your computer.** Only use a GitHub name you trust.
 

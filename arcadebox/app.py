@@ -9,7 +9,7 @@ from . import github, library, system
 from .paths import controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
-from .sdk.arcade_input import ACTIONS, Controls, load_mappings
+from .sdk.arcade_input import ACTIONS, EXTRAS, Controls, load_mappings
 
 W, H = 640, 360
 BG, PANEL, LINE = (18, 22, 40), (30, 36, 62), (58, 68, 108)
@@ -28,6 +28,8 @@ SETUP_STEPS = {
     "a": "Press the button for A (choose, main action)",
     "b": "Press the button for B (back, second action)",
     "menu": "Press the button for MENU (pause and exit games)",
+    "x": "Extra button X?", "y": "Extra button Y?",
+    "l": "Left shoulder button (L or SL)?", "r": "Right shoulder button (R or SR)?",
 }
 
 
@@ -479,16 +481,22 @@ class App:
             return self.say("No controller found. Connect one and try again.", BAD)
         rest = {s.get_guid(): self.snapshot(s) for s in sticks}
         mapping, chosen = {}, None
-        for action in ACTIONS:
+        finished = False
+        for action in ACTIONS + EXTRAS:
+            if finished:
+                break
             wait_until = time.monotonic() + 20
             released = False
-            while action not in mapping:
+            while action not in mapping and not finished:
                 for event in pygame.event.get():
                     if event.type == pygame.QUIT:
                         self.running = False
                     if (event.type == pygame.QUIT or event.type == pygame.JOYDEVICEREMOVED
                             or event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
                         return self.end_setup(sticks, "Controller setup cancelled.")
+                if time.monotonic() > wait_until and action in EXTRAS:
+                    finished = True
+                    break
                 if time.monotonic() > wait_until:
                     return self.end_setup(sticks, "Controller setup timed out.")
                 active = [(s, i) for s in ([chosen] if chosen else sticks)
@@ -497,7 +505,9 @@ class App:
                     released = True
                 elif released:
                     s, source = active[0]
-                    if source not in mapping.values():
+                    if action in EXTRAS and source == mapping["a"]:
+                        finished = True
+                    elif source not in mapping.values():
                         chosen = s
                         mapping[action] = source
                 self.draw_setup(action, chosen or sticks[0], wait_until - time.monotonic())
@@ -534,7 +544,10 @@ class App:
         self.text("Controller setup", W // 2, 50, 34, ACCENT, center=True)
         self.text(stick.get_name(), W // 2, 84, 22, DIM, 600, center=True)
         self.text(SETUP_STEPS[action], W // 2, 160, 34, TEXT, 620, center=True)
-        self.text(f"Step {ACTIONS.index(action) + 1} of {len(ACTIONS)}", W // 2, 200, 22, DIM, center=True)
+        steps = ACTIONS + EXTRAS
+        if action in EXTRAS:
+            self.text("Don't have one? Press A to finish.", W // 2, 224, 22, ACCENT, center=True)
+        self.text(f"Step {steps.index(action) + 1} of {len(steps)}", W // 2, 200, 22, DIM, center=True)
         self.text(f"Hold the controller the way you'll play. Skips in {max(0, int(seconds))} seconds, or press Esc.",
                   W // 2, 320, 18, DIM, center=True)
         pygame.display.flip()

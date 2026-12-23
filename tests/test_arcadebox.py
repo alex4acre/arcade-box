@@ -323,7 +323,8 @@ def test_enter_finishes_typing_without_reopening(app, monkeypatch):
 def test_controller_setup(app, stick, monkeypatch):
     stick.guid = "sideways"
     script = iter([("axes", 1, -1.0), ("axes", 1, 1.0), ("axes", 0, -1.0), ("axes", 0, 1.0),
-                   ("buttons", 3, 1), ("buttons", 3, 1), ("buttons", 5, 1), ("buttons", 8, 1)])
+                   ("buttons", 3, 1), ("buttons", 3, 1), ("buttons", 5, 1), ("buttons", 8, 1),
+                   ("buttons", 9, 1), ("buttons", 3, 1)])      # X, then A to finish
     state = {"n": 0, "undo": None}
 
     def tick(_):
@@ -342,7 +343,8 @@ def test_controller_setup(app, stick, monkeypatch):
     saved = json.loads(controls_file().read_text())
     assert saved["sideways"] == {"up": ["axis", 1, -1], "down": ["axis", 1, 1], "left": ["axis", 0, -1],
                                  "right": ["axis", 0, 1], "a": ["button", 3], "b": ["button", 5],
-                                 "menu": ["button", 8]}
+                                 "menu": ["button", 8], "x": ["button", 9]}
+    assert app.controls.has("x") and app.controls.players[0].has("x") and not app.controls.has("y")
     assert "joycon" in saved
 
 

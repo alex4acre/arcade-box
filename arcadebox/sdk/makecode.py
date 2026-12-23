@@ -1253,10 +1253,12 @@ def _fresh_press(*buttons):
 
     def check():
         for b in buttons:
-            if b.down and not held[b]:
+            # any player can answer
+            down = b.down or any(o.name == b.name and o.down for c in _controllers for o in c.buttons)
+            if down and not held[b]:
                 held[b] = True
                 return b
-            if not b.down:
+            if not down:
                 held[b] = False
         return None
     return check
@@ -1788,6 +1790,12 @@ def _play(folder, files, display, controls):
         for file in files:
             path = folder / file
             exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), names)
+            # MakeCode has no X, Y, L and R. A game can ask for them with a namespace
+            # ArcadeBox of its own, whose functions do nothing in MakeCode.
+            if "ArcadeBox_held" in names:
+                names["ArcadeBox_held"] = lambda player, button: controls.players[int(player)].held(button)
+            if "ArcadeBox_has" in names:
+                names["ArcadeBox_has"] = lambda player, button: controls.players[int(player)].has(button)
     _start(load)
     # In a game for one, any controller will do.
     together = not any(re.search(r"\bcontroller\.player[234]\b", (folder / f).read_text(encoding="utf-8")) for f in files)
