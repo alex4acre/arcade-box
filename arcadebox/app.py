@@ -15,6 +15,7 @@ W, H = 640, 360
 BG, PANEL, LINE = (18, 22, 40), (30, 36, 62), (58, 68, 108)
 TEXT, DIM, ACCENT, GOOD, BAD = (240, 240, 232), (160, 168, 196), (255, 200, 64), (120, 214, 130), (255, 130, 110)
 TABS = ("My Games", "Get Games", "Settings")
+CHECK_EVERY = 6 * 60 * 60     # seconds between looks for a new Arcade Box
 ROWS, ROW_H, LIST_TOP = 7, 34, 62
 LETTERS = ["ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-", "0123456789"]
 SETUP_STEPS = {
@@ -62,6 +63,8 @@ class App:
         self.repeat_at = 0
         self.skipped = set()    # controllers whose setup was skipped
         self.covers = {}
+        self.update_ready = False
+        self.check_at = 0
         settings = read_json(self.settings_file(), {})
         self.user = settings.get("github_user") or system.guess_github_user()
         library.recover()
@@ -144,6 +147,9 @@ class App:
                 if on:
                     pygame.draw.rect(self.screen, ACCENT, (x, 44, width, 3))
                 x += width + 32
+            if self.update_ready:
+                pygame.draw.rect(self.screen, ACCENT, (W - 126, 16, 112, 26), border_radius=8)
+                self.text("Update ready", W - 70, 23, 18, BG, center=True)
             [self.draw_games, self.draw_remote, self.draw_settings][self.tab]()
         if self.dialog:
             self.draw_dialog()
@@ -237,7 +243,7 @@ class App:
             ("GitHub name", self.user or "not set", self.edit_name),
             ("Controller setup", "", self.setup_controller),
             ("Start when the Pi turns on", "On" if system.autostart_on() else "Off", self.toggle_autostart),
-            ("Update Arcade Box", "", self.update_app),
+            ("Update and restart", "Ready" if self.update_ready else "", self.update_app),
             ("Exit to desktop", "", self.close),
         ]
 
@@ -346,15 +352,22 @@ class App:
 
     def update_app(self):
         def done(result):
-            changed, text = result
-            if changed:
+            restart, text = result
+            if restart:
                 self.restart, self.running = True, False
             self.say(text)
 
-        def work(progress):
-            progress("Updating Arcade Box...")
-            return system.update_app()
-        self.start_job(work, done)
+        self.start_job(system.update_app, done)
+
+    def check_for_update(self):
+        """Look for a new version now and then, without holding anything up."""
+        if time.monotonic() < self.check_at:
+            return
+        self.check_at = time.monotonic() + CHECK_EVERY
+
+        def look():
+            self.update_ready = system.update_ready()
+        threading.Thread(target=look, daemon=True).start()
 
     def close(self):
         self.running = False
@@ -547,6 +560,8 @@ class App:
         if self.user:
             self.refresh()
         while self.running:
+            if not self.job:
+                self.check_for_update()
             self.frame()
         pygame.quit()
         if self.restart:

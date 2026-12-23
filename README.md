@@ -15,8 +15,10 @@ cd arcade-box
 ./run.sh
 ```
 
-If you update from a version without MakeCode games, run `./install.sh` once
-more. It adds Node.js and numpy.
+**Update ready** appears at the top of the screen when there's a new version.
+Choose **Settings > Update and restart** to download it, install anything it
+needs and start it. If your Pi asks for a password for `sudo`, Arcade Box tells
+you to run `./install.sh` in a terminal to finish.
 
 The Pi can only download from **public** repositories. No GitHub login is
 stored on it.

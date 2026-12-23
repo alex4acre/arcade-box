@@ -1,5 +1,6 @@
 import io
 import json
+import subprocess
 import time
 import zipfile
 
@@ -314,3 +315,67 @@ def test_autostart(app):
     assert "run.sh" in system.autostart_file().read_text()
     app.toggle_autostart()
     assert not system.autostart_on()
+
+
+# --- updating --------------------------------------------------------------
+
+@pytest.fixture
+def checkout(tmp_path, monkeypatch):
+    """A copy of Arcade Box that is one version behind. Returns (folder, publish)."""
+    def git(folder, *args):
+        subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                       check=True, capture_output=True)
+    source, copy = tmp_path / "source", tmp_path / "copy"
+    (source / "arcadebox").mkdir(parents=True)
+    git(tmp_path, "init", "-q", "source")
+
+    def publish(app="", install="touch installed"):
+        (source / "arcadebox" / "app.py").write_text(app)
+        (source / "install.sh").write_text(install)
+        git(source, "add", "-A")
+        git(source, "commit", "-q", "--allow-empty", "-m", "x")
+    publish("old = 1")
+    git(tmp_path, "clone", "-q", "source", "copy")
+    monkeypatch.setattr(system, "APP_DIR", copy)
+    monkeypatch.setattr(system, "missing_packages", lambda: False)
+    return copy, publish
+
+
+def test_update_downloads_installs_and_restarts(checkout):
+    copy, publish = checkout
+    assert not system.update_ready()
+    assert system.update_app() == (False, "Arcade Box is already up to date.")
+    publish("new = 1")
+    assert system.update_ready()
+    assert system.update_app() == (True, "Updated!")
+    assert (copy / "installed").exists() and "new" in (copy / "arcadebox" / "app.py").read_text()
+    assert not system.update_ready()
+
+
+def test_broken_update_is_undone(checkout):
+    copy, publish = checkout
+    publish("def oops(:")
+    restart, message = system.update_app()
+    assert not restart and "kept" in message
+    assert (copy / "arcadebox" / "app.py").read_text() == "old = 1"
+
+
+def test_update_that_needs_a_password_says_what_to_run(checkout):
+    _, publish = checkout
+    publish("new = 1", install="exit 1")
+    restart, message = system.update_app()
+    assert not restart and "install.sh" in message
+
+
+def test_update_alert_and_menu(app, monkeypatch):
+    monkeypatch.setattr(system, "update_ready", lambda: True)
+    app.check_for_update()
+    deadline = time.monotonic() + 5
+    while not app.update_ready and time.monotonic() < deadline:
+        app.frame()
+    [(_, note, action)] = [r for r in app.settings_rows() if r[0] == "Update and restart"]
+    assert note == "Ready"
+    monkeypatch.setattr(system, "update_app", lambda progress: (True, "Updated!"))
+    action()
+    finish_job(app)
+    assert app.restart and not app.running

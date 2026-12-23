@@ -7,13 +7,14 @@ if [ "$(id -u)" = 0 ]; then
     exit 1
 fi
 packages=""
+sudo="${ARCADE_SUDO:-sudo}"     # Arcade Box sets this when it updates itself
 python3 -c "import pygame" 2>/dev/null || packages="$packages python3-pygame"
 # For MakeCode games: numpy makes the sounds, and Node.js runs the converter.
 python3 -c "import numpy" 2>/dev/null || packages="$packages python3-numpy"
 command -v node >/dev/null || command -v nodejs >/dev/null || packages="$packages nodejs"
 if [ -n "$packages" ]; then
-    sudo apt-get update
-    sudo apt-get install -y --no-install-recommends $packages
+    $sudo apt-get update
+    $sudo apt-get install -y --no-install-recommends $packages
 fi
 apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 mkdir -p "$apps"
