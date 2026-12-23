@@ -460,6 +460,13 @@ class _Task:
             raise _Stop()
 
 
+_paused = 0     # seconds spent in the pause menu, so games don't notice them
+
+
+def _clock():
+    return time.monotonic() - _paused
+
+
 class _Runtime:
     """Everything that starts afresh when a game restarts."""
 
@@ -467,7 +474,7 @@ class _Runtime:
         self.back = threading.Semaphore(0)
         self.task = None
         self.tasks = []
-        self.started = time.monotonic()
+        self.started = _clock()
         self.updates, self.intervals, self.renderables = [], [], []
         self.updating = None
         self.dialog = None
@@ -495,7 +502,7 @@ screen = None
 
 
 def _now():
-    return (time.monotonic() - rt.started) * 1000
+    return (_clock() - rt.started) * 1000
 
 
 def _start(body):
@@ -507,7 +514,7 @@ def _start(body):
 def pause(ms):
     if rt.task is None:
         raise RuntimeError("This game pauses while it draws the screen")
-    rt.task.until = time.monotonic() + max(0, ms) / 1000
+    rt.task.until = _clock() + max(0, ms) / 1000
     rt.task.wait()
 
 
@@ -517,7 +524,7 @@ def pauseUntil(condition, timeout=None):
     if condition():
         return
     rt.task.condition = condition
-    rt.task.until = time.monotonic() + timeout / 1000 if timeout else math.inf
+    rt.task.until = _clock() + timeout / 1000 if timeout else math.inf
     rt.task.wait()
 
 
@@ -531,7 +538,7 @@ def forever(body):
 
 def _run_tasks():
     """Give a turn to every task that is ready."""
-    now = time.monotonic()
+    now = _clock()
     for task in list(rt.tasks):
         if task.condition:
             if now < task.until and not task.condition():
@@ -587,7 +594,7 @@ class _Button:
 
     def update(self, down, events):
         changed, self.down = down != self.down, down
-        now = time.monotonic()
+        now = _clock()
         if changed:
             self.repeat_at = now + 0.5
         if not events:
@@ -740,7 +747,7 @@ class Sprite:
         if text is None or text == "":
             self.saying = None
             return
-        now = time.monotonic()
+        now = _clock()
         self.saying = (mc_str(text), now, now + ms / 1000 if ms is not None else math.inf, animated, color, box)
 
     def say(self, text, ms=None):
@@ -796,7 +803,7 @@ class Sprite:
 
     def draw_words(self, target, x, y):
         text, started, ends, animated, color, box = self.saying
-        now = time.monotonic()
+        now = _clock()
         if now > ends:
             self.saying = None
             return
@@ -1244,7 +1251,7 @@ class game:
         music.stopAllSounds()
         music.play(music.powerUp if win else music.wawawawaa, music.PlaybackMode.InBackground)
         press = _fresh_press(controller.A)
-        opened = time.monotonic()
+        opened = _clock()
 
         def draw(target):
             h = 66 if score is not None else 44
@@ -1256,9 +1263,9 @@ class game:
                 target.printCenter("Score: " + mc_str(score), y, 15)
                 target.printCenter(best, y + 11, 15)
                 y += 24
-            if time.monotonic() - opened > 1:
+            if _clock() - opened > 1:
                 target.printCenter("A: play again", y + 4, 12, image.font5)
-        _show_dialog(draw, lambda: press() if time.monotonic() - opened > 1 else None)
+        _show_dialog(draw, lambda: press() if _clock() - opened > 1 else None)
         raise _Reset()
 
     @staticmethod
@@ -1301,7 +1308,7 @@ class game:
             _frame(target, x, y, w, h)
             for i, line in enumerate(pages[at[0]]):
                 target.print(line, x + 6, y + 7 + i * 10, 15)
-            if time.monotonic() % 0.8 < 0.55:
+            if _clock() % 0.8 < 0.55:
                 target.fillRect(x + w - 11, y + h - 10, 8, 8, 1)
                 target.print("A" if at[0] == len(pages) - 1 else "v", x + w - 10, y + h - 10, 2)
 
@@ -1593,22 +1600,66 @@ def _update(dt):
 
 
 def _keep_updating():
-    last = time.monotonic()
+    last = _clock()
     while True:
-        now = time.monotonic()
+        now = _clock()
         _update(min(0.1, now - last))
         last = now
         pauseUntil(_next_frame(rt.frames))
         if rt.dialog_closed:
             rt.dialog_closed = False
-            last = time.monotonic()
+            last = _clock()
 
 
 def _next_frame(frame):
     return lambda: rt.frames > frame and rt.dialog is None
 
 
-def _play(folder, files, display, clock_controls):
+def _show(display):
+    display.fill(_Palette.colors[0])
+    display.blit(screen.surface, (0, 0))
+    pygame.display.flip()
+
+
+def _pause_menu(display, controls):
+    """Freeze the game and ask what to do. Leaving sets controls.quit."""
+    global _paused
+    opened = time.monotonic()
+    if pygame.mixer.get_init():
+        pygame.mixer.pause()
+    options = ("RESUME", "RESTART", "EXIT GAME")
+    behind, row, choice = screen.surface.copy(), 0, None
+    while choice is None and not controls.quit:
+        time.sleep(FRAME)
+        controls.update(pygame.event.get())
+        row = (row + controls.pressed("down") - controls.pressed("up")) % len(options)
+        if controls.pressed("b") or controls.pressed("menu"):
+            choice = "RESUME"
+        elif controls.pressed("a"):
+            choice = options[row]
+        screen.surface.blit(behind, (0, 0))
+        _frame(screen, 34, 24, 92, 72)
+        screen.printCenter("PAUSED", 32, 15)
+        for i, option in enumerate(options):
+            if i == row:
+                screen.fillRect(40, 45 + i * 15, 80, 13, 15)
+            screen.printCenter(option, 48 + i * 15, 1 if i == row else 15)
+        _show(display)
+    # The button that chose shouldn't also do something in the game.
+    while choice != "EXIT GAME" and not controls.quit and any(controls.held(b.name) for b in controller.buttons):
+        time.sleep(FRAME)
+        controls.update(pygame.event.get())
+    screen.surface.blit(behind, (0, 0))
+    if pygame.mixer.get_init():
+        pygame.mixer.unpause()
+    _paused += time.monotonic() - opened
+    if choice == "EXIT GAME":
+        controls.quit = True
+    elif choice == "RESTART":
+        raise _Reset()
+
+
+def _play(folder, files, display, controls):
     """One go at the game, until it restarts or the player leaves."""
     global rt, screen
     rt = _Runtime()
@@ -1627,19 +1678,23 @@ def _play(folder, files, display, clock_controls):
     _start(load)
     cover = Path(os.environ["ARCADE_SAVE_DIR"]) / "cover.png" if "ARCADE_SAVE_DIR" in os.environ else None
 
-    next_frame = time.monotonic()
-    while not clock_controls.quit:
-        now = time.monotonic()
+    next_frame = _clock()
+    while not controls.quit:
+        now = _clock()
         if now < next_frame:
             _run_tasks()
             wake = min([t.until for t in rt.tasks] + [next_frame])
-            time.sleep(max(0, min(wake, next_frame) - time.monotonic(), 0.001))
+            time.sleep(max(0, min(wake, next_frame) - _clock(), 0.001))
             continue
         next_frame = max(next_frame + FRAME, now)
 
-        clock_controls.update(pygame.event.get())
+        controls.update(pygame.event.get())
+        # As in MakeCode, a game can use the menu button for itself instead.
+        if controls.pressed("menu") and not any(controller.menu.handlers.values()):
+            _pause_menu(display, controls)
+            continue
         for button in controller.buttons:
-            down = clock_controls.held(button.name) or clock_controls.pressed(button.name)
+            down = controls.held(button.name) or controls.pressed(button.name)
             button.update(down, events=rt.dialog is None)
         if not rt.updating:
             rt.updating = _start(_keep_updating)
@@ -1657,9 +1712,7 @@ def _play(folder, files, display, clock_controls):
             rt.dialog.draw(screen)
         else:
             _draw_scene()
-        display.fill(_Palette.colors[0])
-        display.blit(screen.surface, (0, 0))
-        pygame.display.flip()
+        _show(display)
         if rt.frames == 100 and cover and not cover.exists():
             try:
                 pygame.image.save(display, str(cover))

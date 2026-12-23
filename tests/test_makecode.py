@@ -197,3 +197,44 @@ def test_github_finds_arcade_projects_only(monkeypatch):
     [game] = scan("pxt.json")
     assert (game.name, game.type, game.folder) == ("My Little Game", "makecode", "")
     assert scan("bit/pxt.json") == []
+
+
+PAUSED = """
+import sys, types
+import pygame, makecode as m
+from arcade_input import Controls
+
+presses = %r    # the button to press at each pause menu, then what comes next
+class Fake(Controls):
+    n = 0
+    def update(self, events):
+        self.n += 1
+        self._pressed = self._held = {presses[self.n]} if self.n in presses else set()
+        if self.n > 400:
+            self.quit = True
+m.Controls = Fake
+m.run(sys.argv[1], ["main.py"])
+"""
+
+
+@pytest.mark.parametrize("then, runs, stops_at", [
+    ({}, 1, None),                                              # still paused
+    ({80: "b"}, 1, None),                                       # resume
+    ({80: "down", 90: "a"}, 2, None),                           # restart
+    ({80: "up", 90: "a"}, 1, "early"),                          # exit
+])
+def test_pause_menu(install, home, tmp_path, then, runs, stops_at):
+    game = install("""
+        settings.writeNumber("runs", settings.exists("runs") ? settings.readNumber("runs") + 1 : 1)
+        game.onUpdate(() => { settings.writeNumber("time", game.runtime()) })
+        controller.B.onEvent(ControllerButtonEvent.Pressed, () => { settings.writeNumber("b", 1) })
+    """)
+    (game.folder / "main.py").write_text(PAUSED % {20: "menu", **then})
+    game.manifest.type, game.manifest.main = "pygame", "main.py"
+    (game.folder / "main.py").write_text((game.folder / "main.py").read_text().replace("sys.argv[1]", "'_pygame'"))
+    saved, error = run(game, home)
+    assert error == "" and saved["runs"] == runs and "b" not in saved
+    if then == {}:
+        assert saved["time"] < 1500         # the clock stood still
+    elif not stops_at:
+        assert saved["time"] > 4000

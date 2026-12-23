@@ -26,7 +26,7 @@ SETUP_STEPS = {
     "up": "Push UP", "down": "Push DOWN", "left": "Push LEFT", "right": "Push RIGHT",
     "a": "Press the button for A (choose, main action)",
     "b": "Press the button for B (back, second action)",
-    "menu": "Press the button for MENU (hold it to leave a game)",
+    "menu": "Press the button for MENU (pause and exit games)",
 }
 
 
@@ -177,7 +177,7 @@ class App:
         if self.dialog:
             return "Up/Down: choose   A: OK   B: cancel"
         if self.tab == 0:
-            return "Left/Right: switch screens   A: play   B: options"
+            return "Left/Right: switch screens   A: play   B: options   In a game, MENU: exit"
         if self.tab == 1:
             return "Left/Right: switch screens   A: install, update or play   B: refresh"
         return "Left/Right: switch screens   A: choose"
