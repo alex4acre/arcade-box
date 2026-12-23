@@ -5,7 +5,7 @@ import time
 
 import pygame
 
-from . import github, library, system
+from . import bluetooth, github, library, system
 from .paths import controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
@@ -45,7 +45,7 @@ class Job:
     def _run(self, work):
         try:
             self.results.put((work(self._progress), ""))
-        except github.GitHubError as e:
+        except (github.GitHubError, bluetooth.BluetoothError) as e:
             self.results.put((None, str(e)))
         except Exception as e:  # Show it instead of waiting forever.
             self.results.put((None, f"Something went wrong: {e}"))
@@ -253,6 +253,8 @@ class App:
     def settings_rows(self):
         rows = [
             ("GitHub name", self.user or "not set", self.edit_name),
+            ("Add a controller", "Bluetooth", self.add_controller),
+            ("Remove a controller", "", self.remove_controller),
             ("Controller setup", "", self.setup_controller),
             *self.player_rows(),
             ("Start when the Pi turns on", "On" if system.autostart_on() else "Off", self.toggle_autostart),
@@ -356,13 +358,16 @@ class App:
             if game.id == gid:
                 self.play(game)
 
+    def open_dialog(self, title, options):
+        self.dialog, self.dialog_row = (title, options), 0
+
     def game_options(self, game):
         newer = next((g for g in self.remote if g.id == game.id and g.version != game.version), None)
         options = [("Play", lambda: self.play(game))]
         if newer:
             options.append(("Update", lambda: self.install(newer)))
         options += [("Remove (keeps high scores)", lambda: self.remove(game)), ("Cancel", lambda: None)]
-        self.dialog, self.dialog_row = (game.manifest.name, options), 0
+        self.open_dialog(game.manifest.name, options)
 
     def remove(self, game):
         library.remove(game.id)
@@ -474,11 +479,80 @@ class App:
 
     # --- controller setup --------------------------------------------------
 
+    def add_controller(self):
+        """Pair a Bluetooth controller that has never been here before."""
+        before = {s.get_instance_id() for s in self.controls.sticks}
+        stop = threading.Event()
+        job = Job(lambda progress: bluetooth.add_controller(progress, stop), None)
+        while job.results.empty():
+            events = pygame.event.get()
+            self.controls.update(events)
+            if self.controls.quit:
+                self.running = False
+            if self.controls.pressed("b") or not self.running:
+                stop.set()
+                job.text = "Stopping..."
+            self.draw_adding("Stopping..." if stop.is_set() else job.text)
+            self.clock.tick(30)
+        name, error = job.results.get()
+        self.controls.wait_for_release()
+        if error or not name:
+            return self.say(error or "Stopped looking for a controller.", BAD if error else TEXT)
+        # The Pi needs a moment before a connected controller can be used.
+        until = time.monotonic() + 8
+        while self.running and time.monotonic() < until:
+            self.controls.update(pygame.event.get())
+            if self.controls.quit:
+                self.running = False
+            new = [s for s in self.controls.sticks if s.get_instance_id() not in before]
+            if new and new[0].get_guid() in self.controls.mappings:
+                return self.say(f"{name} is connected and ready to play.", GOOD)
+            if new:
+                return self.setup_controller(new[0])
+            self.draw_adding(f"{name} is connected. Getting it ready...")
+            self.clock.tick(30)
+        self.say(f"{name} is connected. Press a button on it to set it up.", GOOD)
+
+    def remove_controller(self):
+        def choose(found):
+            if not found:
+                return self.say("There are no paired Bluetooth controllers.")
+            more = found[5:]        # as many as fit
+            self.open_dialog("Remove which controller?", [
+                (name + ("  (connected)" if connected else ""), lambda p=path, n=name: sure(p, n))
+                for path, name, connected in found[:5]] + [("Cancel", lambda: None)])
+            if more:
+                self.say(f"And {len(more)} more. Remove some to see them.")
+
+        def sure(path, name):
+            self.open_dialog(f"Remove {name}?", [
+                ("Cancel", lambda: None),
+                ("Remove", lambda: self.start_job(
+                    lambda progress: bluetooth.remove_controller(path),
+                    lambda _: self.say(f"{name} is removed. Add it again any time.", GOOD)))])
+
+        self.start_job(lambda progress: bluetooth.paired_controllers(), choose)
+
+    def draw_adding(self, status):
+        self.screen.fill(BG)
+        self.text("Add a controller", W // 2, 30, 34, ACCENT, center=True)
+        for i, (what, how) in enumerate((
+                ("Joy-Con", "Hold the tiny round button between SL and SR"),
+                ("Switch Pro", "Hold the small round button on top"),
+                ("PlayStation", "Hold SHARE (or CREATE) and the PS button"),
+                ("Xbox, 8BitDo", "Hold the pairing button"))):
+            self.text(what, 90, 84 + i * 30, 22, TEXT)
+            self.text(how, 206, 84 + i * 30, 22, DIM, 420)
+        self.text("Keep holding until its lights run back and forth or blink fast.", W // 2, 218, 22, TEXT, center=True)
+        self.text(status, W // 2, 262, 26, ACCENT, 600, center=True)
+        self.text("B: stop", W // 2, 326, 18, DIM, center=True)
+        pygame.display.flip()
+
     def setup_controller(self, stick=None):
         """Ask for each control in turn, and remember the answers."""
         sticks = [stick] if stick else self.controls.sticks
         if not sticks:
-            return self.say("No controller found. Connect one and try again.", BAD)
+            return self.say("No controller found. Choose Add a controller first.", BAD)
         rest = {s.get_guid(): self.snapshot(s) for s in sticks}
         mapping, chosen = {}, None
         finished = False

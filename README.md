@@ -23,6 +23,12 @@ you to run `./install.sh` in a terminal to finish.
 The Pi can only download from **public** repositories. No GitHub login is
 stored on it.
 
+To pair a new Bluetooth controller, choose **Settings > Add a controller** and
+hold its pairing button until the lights run. On a Joy-Con that's the tiny round
+button between SL and SR. Add two Joy-Cons one at a time. For the very first
+controller, use a keyboard to get there. After that, pressing a button on a
+paired controller reconnects it. **Settings > Remove a controller** unpairs one.
+
 The first time you press a button on a new controller, Arcade Box asks you to
 press each control once. Hold the controller the way you'll play. You can redo
 this in **Settings > Controller setup**.
@@ -47,8 +53,7 @@ in the middle of an update.
 
 ### Two players
 
-Pair both Joy-Cons and press a button on each, so Arcade Box can ask for its
-controls. A left and a right one are set up separately. **Settings > Player 1**
+Add both Joy-Cons, one at a time, and Arcade Box asks each for its controls. A left and a right one are set up separately. **Settings > Player 1**
 shows who is player 1, and swaps them. In menus and games for one player, every
 controller works.
 

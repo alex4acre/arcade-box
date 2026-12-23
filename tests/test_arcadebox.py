@@ -1,13 +1,14 @@
 import io
 import json
 import subprocess
+import threading
 import time
 import zipfile
 
 import pygame
 import pytest
 
-from arcadebox import github, library, system
+from arcadebox import bluetooth, github, library, system
 from arcadebox.app import App
 from arcadebox.paths import controls_file
 from arcadebox.play import play
@@ -178,6 +179,7 @@ class FakeStick:
         self.guid, self.buttons, self.axes, self.hats = guid, [0] * 14, [0.0, 0.0, -1.0], [(0, 0)] * hats
 
     def get_guid(self): return self.guid
+    def get_instance_id(self): return id(self)
     def get_name(self): return "Joy-Con (L)"
     def get_numbuttons(self): return len(self.buttons)
     def get_button(self, i): return self.buttons[i]
@@ -290,7 +292,7 @@ def test_whole_trip_with_only_a_controller(app, stick, monkeypatch):
     press(app, stick, 0)            # remove
     assert app.games == []
     press(app, stick, 12)           # Settings
-    for _ in range(4):
+    for _ in range(6):
         press(app, stick, 11)
     press(app, stick, 0)            # exit
     assert not app.running
@@ -471,6 +473,103 @@ def test_swap_players(app, stick, monkeypatch):
     assert "same" in app.message[0]
 
 
+# --- Bluetooth -------------------------------------------------------------
+
+class FakeBluetooth:
+    """A Pi that can hear a TV and a Joy-Con."""
+    adapter = "/org/bluez/hci0"
+
+    def __init__(self, monkeypatch, **joycon):
+        self.calls, self.searching = [], False
+        self.pi = {"Powered": False, "Discovering": False}
+        self.joycon = {"Name": "Joy-Con (R)", "Class": 0x2508, "RSSI": -40, **joycon}
+        monkeypatch.setattr(bluetooth, "_busctl", self.busctl)
+        monkeypatch.setattr(bluetooth, "_objects", self.objects)
+        monkeypatch.setattr(bluetooth.shutil, "which", lambda name: None if name == "rfkill" else name)
+        monkeypatch.setattr(bluetooth, "_Search", lambda: self)
+
+    def start(self): self.searching = self.pi["Discovering"] = True
+    def send(self, *commands): self.pi["Discovering"] = False
+    def close(self): self.calls.append("closed")
+
+    def objects(self):
+        found = {self.adapter: {"org.bluez.Adapter1": self.pi}}
+        if self.searching:
+            found["/tv"] = {"org.bluez.Device1": {"Name": "TV", "Class": 0x8043C, "RSSI": -50}}
+        if self.joycon and (self.searching or self.joycon.get("Paired")):
+            found[self.adapter + "/dev_1"] = {"org.bluez.Device1": dict(self.joycon)}
+        return found
+
+    def busctl(self, kind, _, path, interface, what, *args, timeout=0):
+        self.calls.append(what)
+        if kind == "set-property":
+            (self.pi if path == self.adapter else self.joycon)[what] = True
+        elif what == "Pair":
+            self.joycon["Paired"] = True
+        elif what == "Connect" and "Trusted" not in self.calls:
+            return False, "Failed"          # it only knows its old Switch
+        elif what == "Connect":
+            self.joycon["Connected"] = True
+        elif what == "RemoveDevice":
+            self.joycon.pop("Paired")
+        return True, ""
+
+
+@pytest.mark.parametrize("before, calls", [
+    ({}, ["Powered", "Pair", "Trusted", "Connect", "closed"]),
+    ({"Paired": True}, ["Powered", "Connect", "RemoveDevice", "Pair", "Trusted", "Connect", "closed"]),
+])
+def test_add_a_controller(monkeypatch, before, calls):
+    fake = FakeBluetooth(monkeypatch, **before)
+    assert bluetooth.add_controller(lambda text: None, threading.Event(), seconds=9) == "Joy-Con (R)"
+    assert fake.calls == calls
+
+
+def test_no_controller_to_add(monkeypatch):
+    fake = FakeBluetooth(monkeypatch)
+    fake.joycon = None
+    with pytest.raises(bluetooth.BluetoothError, match="No new controller"):
+        bluetooth.add_controller(lambda text: None, threading.Event(), seconds=1)
+    assert fake.calls == ["Powered", "closed"]
+
+
+def test_add_and_remove_in_settings(app, stick, monkeypatch):
+    def choose(label):
+        [action] = [r[2] for r in app.settings_rows() if r[0] == label]
+        action()
+    new = FakeStick("brand new")
+    monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: [stick, new])
+    setups = []
+    monkeypatch.setattr(app, "setup_controller", setups.append)
+
+    def add(progress, stop):
+        pygame.event.post(pygame.event.Event(pygame.JOYDEVICEADDED))
+        return "Joy-Con (R)"
+    monkeypatch.setattr(bluetooth, "add_controller", add)
+    choose("Add a controller")
+    assert setups == [new], "goes straight on to its setup"
+
+    def cancelled(progress, stop):
+        stick.buttons[1] = 1
+        assert stop.wait(5), "B stops it"
+        stick.buttons[1] = 0
+        return ""
+    monkeypatch.setattr(bluetooth, "add_controller", cancelled)
+    choose("Add a controller")
+    assert "Stopped" in app.message[0]
+
+    removed = []
+    monkeypatch.setattr(bluetooth, "paired_controllers", lambda: [("/1", "Joy-Con (R)", True)])
+    monkeypatch.setattr(bluetooth, "remove_controller", removed.append)
+    choose("Remove a controller")
+    finish_job(app)
+    app.dialog[1][0][1]()
+    assert app.dialog[1][0][0] == "Cancel" and not removed, "asks first"
+    app.dialog[1][1][1]()
+    finish_job(app)
+    assert removed == ["/1"] and "removed" in app.message[0]
+
+
 # --- the Pi's own updates --------------------------------------------------
 
 def test_pi_updates_ask_for_a_password(app, stick, monkeypatch):
@@ -500,7 +599,7 @@ def test_pi_updates_ask_for_a_password(app, stick, monkeypatch):
         press(app, stick, 0)
 
     choose("Automatic Pi updates")
-    assert app.typing == "" and len(app.settings_rows()) == 6
+    assert app.typing == "" and len(app.settings_rows()) == 8
     key("Done")
     finish_job(app)
     assert not state.on and "password" in app.message[0]
