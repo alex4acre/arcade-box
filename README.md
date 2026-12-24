@@ -55,7 +55,7 @@ in the middle of an update.
 | Move | Arrows or WASD | Stick or d-pad |
 | A: choose, main action | Z, Space or Enter | A |
 | B: back, second action | X or Backspace | B |
-| Pause menu, with **Exit game** (MakeCode games) | Tab | Press MENU |
+| Pause menu, with **Music** and **Exit game** (MakeCode games) | Tab | Press MENU |
 | Leave any game | Esc (in games that use `Controls`) | Hold MENU for 2 seconds |
 
 ### Two players

@@ -333,6 +333,17 @@ check("waited", Math.round(game.runtime() / 1000))
         "bytes": "44,7,255,0,0,4", "numbers": "-2,65279,2c07feff", "joined": "07fe0102,6", "waited": "2"}
 
 
+def test_music_setting(install, home):
+    """Songs can be made louder or turned off in the pause menu, and it's remembered."""
+    game = install("music.play(sprites.songs.Happy, music.PlaybackMode.LoopingInBackground)\nmusic.setVolume(100)")
+    (game.folder / "main.py").write_text(PAUSED.replace("sys.argv[1]", "'_pygame'").replace('["main', '["_gallery.py", "main') % {
+        60: "menu", 80: "down", 85: "down", 90: "right", 100: "b", 130: "menu", 140: "down", 145: "down", 150: "left", 155: "left",
+        165: "left"})
+    game.manifest.type, game.manifest.main = "pygame", "main.py"
+    _, error = run(game, home)
+    assert error == "" and (home / "saves" / game.id / "music.txt").read_text() == "OFF"
+
+
 def test_older_maps(install, home):
     code = CHECK + """
 scene.setTileMap(img`

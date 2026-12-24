@@ -2549,10 +2549,48 @@ class _Song(_Playable):
             if samples is not None and start < size:
                 samples = samples[:size - start]
                 whole[start:start + len(samples)] += samples
-        self.sound = _sound(numpy.clip(whole / 2, -2, 2))
+        # As loud as other sounds, unless there's so much at once that it wouldn't fit.
+        loudest = numpy.abs(whole).max() if size else 0
+        self.sound = _sound(numpy.clip(whole * max(0.5, min(1, 2 / max(loudest, 1e-9))), -2, 2))
 
 
 _songs = {}
+
+
+class _MusicLevel:
+    """How loud songs are, which the player chooses in the pause menu. It's kept with the game's saves."""
+    LEVELS = {"OFF": 0, "QUIET": 0.5, "NORMAL": 1, "LOUD": 2}
+    name = "NORMAL"
+    playing = None      # (channel, its sound, how loud the game wants it)
+
+    @staticmethod
+    def _file():
+        return Path(os.environ["ARCADE_SAVE_DIR"]) / "music.txt" if "ARCADE_SAVE_DIR" in os.environ else None
+
+    @classmethod
+    def load(cls):
+        try:
+            name = cls._file().read_text().strip()
+        except (AttributeError, OSError, ValueError):
+            name = ""
+        cls.name = name if name in cls.LEVELS else "NORMAL"
+
+    @classmethod
+    def change(cls, by):
+        names = list(cls.LEVELS)
+        cls.name = names[(names.index(cls.name) + by) % len(names)]
+        try:
+            cls._file().write_text(cls.name)
+        except (AttributeError, OSError):
+            pass        # it still works until the game ends
+        if cls.playing and cls.playing[0].get_sound() is cls.playing[1]:
+            cls.apply()
+            cls.playing[0].unpause()        # so you can hear it in the pause menu
+
+    @classmethod
+    def apply(cls):
+        channel, _, volume = cls.playing
+        channel.set_volume(min(1, volume * cls.LEVELS[cls.name]))
 
 
 def _start_sound(sound, volume=255, loop=False):
@@ -2565,6 +2603,8 @@ def _start_sound(sound, volume=255, loop=False):
 
             def later():
                 sound.mix()
+                while _pausing:
+                    time.sleep(0.05)
                 if music.stops == stops:
                     _start_sound(sound, volume, loop)
             threading.Thread(target=later, daemon=True).start()
@@ -2574,7 +2614,11 @@ def _start_sound(sound, volume=255, loop=False):
         made = _wave(sound.notes)
     channel = pygame.mixer.find_channel() if made else None
     if channel:
-        channel.set_volume(music.level / 255 * min(255, volume) / 255)
+        volume = music.level / 255 * min(255, volume) / 255
+        channel.set_volume(volume)
+        if isinstance(sound, _Song):
+            _MusicLevel.playing = channel, made, volume
+            _MusicLevel.apply()
         channel.play(made, loops=-1 if loop else 0)
     return channel
 
@@ -2770,13 +2814,20 @@ def _show(display):
     pygame.display.flip()
 
 
+_pausing = False
+
+
 def _pause_menu(display, controls):
     """Freeze the game and ask what to do. Leaving sets controls.quit."""
-    global _paused
+    global _paused, _pausing
+    _pausing = True
     opened = time.monotonic()
     if pygame.mixer.get_init():
         pygame.mixer.pause()
-    options = ("RESUME", "RESTART", "EXIT GAME")
+    # Music is only there in games that have songs.
+    options = ("RESUME", "RESTART", *(["MUSIC"] if _songs else []), "EXIT GAME")
+    height = 27 + 15 * len(options)
+    top = (H - height) // 2
     behind, row, choice = screen.surface.copy(), 0, None
     while choice is None and not controls.quit:
         time.sleep(FRAME)
@@ -2784,15 +2835,20 @@ def _pause_menu(display, controls):
         row = (row + controls.pressed("down") - controls.pressed("up")) % len(options)
         if controls.pressed("b") or controls.pressed("menu"):
             choice = "RESUME"
+        elif options[row] == "MUSIC":
+            by = controls.pressed("right") + controls.pressed("a") - controls.pressed("left")
+            if by:
+                _MusicLevel.change(by)
         elif controls.pressed("a"):
             choice = options[row]
         screen.surface.blit(behind, (0, 0))
-        _frame(screen, 34, 24, 92, 72)
-        screen.printCenter("PAUSED", 32, 15)
+        _frame(screen, 30, top, 100, height)
+        screen.printCenter("PAUSED", top + 8, 15)
         for i, option in enumerate(options):
             if i == row:
-                screen.fillRect(40, 45 + i * 15, 80, 13, 15)
-            screen.printCenter(option, 48 + i * 15, 1 if i == row else 15)
+                screen.fillRect(36, top + 21 + i * 15, 88, 13, 15)
+            text = f"MUSIC {_MusicLevel.name}" if option == "MUSIC" else option
+            screen.printCenter(text, top + 24 + i * 15, 1 if i == row else 15)
         _show(display)
     # The button that chose shouldn't also do something in the game.
     while choice != "EXIT GAME" and not controls.quit and any(controls.held(b.name) for b in controller.buttons):
@@ -2802,6 +2858,7 @@ def _pause_menu(display, controls):
     if pygame.mixer.get_init():
         pygame.mixer.unpause()
     _paused += time.monotonic() - opened
+    _pausing = False
     if choice == "EXIT GAME":
         controls.quit = True
     elif choice == "RESTART":
@@ -2906,6 +2963,7 @@ def run(folder, files, title="", palette=None):
     pygame.display.set_caption(title)
     pygame.mouse.set_visible(False)
     controls = Controls()
+    _MusicLevel.load()
     try:
         while not controls.quit:
             try:
