@@ -234,6 +234,11 @@ class _Object(types.SimpleNamespace):
         key = key if type(key) is str else mc_str(key)
         return key + "_" if keyword.iskeyword(key) else key
 
+    def __getattr__(self, name):        # only for a field it wasn't given
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return None
+
     def __getitem__(self, key):
         return self.__dict__.get(self._field(key))
 

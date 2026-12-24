@@ -174,6 +174,9 @@ def test_manifest_comes_from_pxt_json(install):
     ("\nmultiplayer.start()", r"multiplayer.*line 2"),
     ("let x = 1\nlet s = sprites.create(img`1`)\ns.fly()", r"s.fly \(main.ts line 3\)"),
     ("let x = (", r"line 1"),
+    ("const a: Image = null\nconst b = a?.width", r"a\?\.width.*line 2"),
+    ("const a: Image = null\na?.fill(1)", r"a\?\.fill.*line 2"),
+    ("const a = new Map<string, number>()", r"Map.*line 1"),
     ("let a = 1, b = 2\nlabel: while (true) { break label }", "line 2"),
 ])
 def test_unsupported_things_are_named(install, code, problem):
@@ -292,13 +295,16 @@ check("number", names[7] + names[2] + (names[3] ? "!" : ""))
 const prices: { [key: string]: number } = { "big hat": 12, cat: 3 }
 check("prices", prices["big hat"] + prices["cat"])
 const p: Point = { x: 1, y: 2 }, q: Point = { x: 1, y: 2 }
+interface Maybe { a: number, b?: number }
+const maybe: Maybe = { a: 1 }
+check("maybe", maybe.b ? "yes" : "no")
 check("same", (p == q ? "same" : "different") + p["x"])
 const bytes = control.createBuffer(3)
 bytes[1] = 9
 check("bytes", bytes[1])
 """
     saved, _ = run(install(code + STOP), home)
-    assert saved == {"seen": "yes no", "count": "7,1", "number": "seventwo", "prices": "15", "same": "different1", "bytes": "9"}
+    assert saved == {"seen": "yes no", "count": "7,1", "number": "seventwo", "prices": "15", "same": "different1", "maybe": "no", "bytes": "9"}
 
 
 def test_steps_inside_longer_lines(install, home):

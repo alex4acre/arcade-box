@@ -130,6 +130,14 @@ an hour. Press B there to check right away. If
 the new version has a typing mistake that Python can spot, Arcade Box says
 which line and keeps the old version.
 
+### With Claude
+
+`.claude/skills/arcade-box-games` is a skill that teaches Claude how to make games
+for Arcade Box and how to extend the converter. Its checker also works by itself. It
+installs a game as the Pi would, presses random buttons and saves screenshots:
+
+`python3 .claude/skills/arcade-box-games/scripts/check_game.py path/to/my-game`
+
 ## MakeCode Arcade games
 
 Arcade Box finds MakeCode Arcade projects on your GitHub by their `pxt.json`.

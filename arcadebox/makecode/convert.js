@@ -81,7 +81,7 @@ for (const file of files) {
     }
     for (const d of program.getSemanticDiagnostics(file)) {
         // a name or a property that isn't in api.d.ts
-        if ([2304, 2339, 2503, 2551, 2552, 2694].indexOf(d.code) < 0) continue
+        if ([2304, 2339, 2503, 2550, 2551, 2552, 2583, 2694].indexOf(d.code) < 0) continue
         const line = file.getLineAndCharacterOfPosition(d.start).line + 1
         let node = ts.getTokenAtPosition(file, d.start)
         if (node.parent && ts.isPropertyAccessExpression(node.parent) && (node.parent.name == node || d.code != 2339 && d.code != 2551))
@@ -438,6 +438,7 @@ function stepInside(node, before) {
 function hasStep(node) { return isStep(node) || !!ts.forEachChild(node, hasStep) }
 
 function expr(node) {
+    if (node.questionDotToken) return problem(node, `"${node.getText().slice(0, 40)}"`)
     switch (node.kind) {
         case K.ParenthesizedExpression: return expr(node.expression)
         case K.AsExpression: case K.TypeAssertionExpression: case K.NonNullExpression: return expr(node.expression)
