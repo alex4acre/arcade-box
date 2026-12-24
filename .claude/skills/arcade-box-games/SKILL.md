@@ -1,6 +1,6 @@
 ---
 name: arcade-box-games
-description: Build, port, fix or check games for Arcade Box, the user's Raspberry Pi game launcher that installs games from their GitHub (alex4acre/arcade-box) and plays MakeCode Arcade and Pygame games with Joy-Cons. Use this whenever the user wants to make or change a game for their arcade, Pi, TV or Joy-Cons, mentions Arcade Box, MakeCode Arcade, pxt.json, Santa Dash, Cryptid Clash, Poppy's Adventure or Brick Bro, asks why a game doesn't show up, won't install, "can't convert" or crashes on the Pi, or wants the converter to support something new. Also use it when they ask for "a game" for the kids without saying what it should run on, before choosing a web page or another engine.
+description: "Build, port, fix or check games for Arcade Box, the user's Raspberry Pi game launcher that installs games from their GitHub (alex4acre/arcade-box) and plays MakeCode Arcade and Pygame games with Joy-Cons. Use this whenever the user wants to make or change a game for their arcade, Pi, TV or Joy-Cons, mentions Arcade Box, MakeCode Arcade, pxt.json, Santa Dash, Cryptid Clash, Poppy's Adventure or Brick Bro, asks why a game doesn't show up, won't install, 'can't convert' or crashes on the Pi, or wants the converter to support something new. Also use it when they ask for 'a game' for the kids without saying what it should run on, before choosing a web page or another engine."
 ---
 
 # Games for Arcade Box

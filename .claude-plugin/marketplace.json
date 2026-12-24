@@ -1,0 +1,14 @@
+{
+  "name": "arcade-box",
+  "owner": { "name": "alex4acre" },
+  "metadata": { "description": "Claude plugins for making Arcade Box games" },
+  "plugins": [
+    {
+      "name": "arcade-box-games",
+      "source": "./",
+      "description": "Build, port, fix and check games for Arcade Box, the Raspberry Pi game launcher that plays MakeCode Arcade and Pygame games with Joy-Cons, and extend its converter.",
+      "strict": false,
+      "skills": ["./.claude/skills/arcade-box-games"]
+    }
+  ]
+}

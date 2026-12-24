@@ -138,6 +138,9 @@ installs a game as the Pi would, presses random buttons and saves screenshots:
 
 `python3 .claude/skills/arcade-box-games/scripts/check_game.py path/to/my-game`
 
+To use it for games in other repositories, add this repository as a plugin marketplace, or run this in
+Claude Code: `/plugin install arcade-box-games --marketplace alex4acre/arcade-box`
+
 ## MakeCode Arcade games
 
 Arcade Box finds MakeCode Arcade projects on your GitHub by their `pxt.json`.
