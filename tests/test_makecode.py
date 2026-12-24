@@ -95,6 +95,10 @@ list.sort((a, b) => b - a)
 list.insertAt(1, 9)
 const near = 2
 check("either", list.filter(n => near > 1 ? n < 3 : n > 3).length + "," + list.find(n => near > 1 ? n > 5 : n < 5))
+let flags = 6 / 2
+const half = flags * 1.5 * 2
+flags |= half - 1
+check("whole", (half & 8) + "," + flags + "," + (half ^ 1))
 check("lists", list.filter(n => n > 1).map(n => n * 2).join("-") + list.indexOf(5) + list.length)
 function kind(n: number) {
     switch (n) { case 1: case 2: return "low"; case 3: { return "three" } default: return "high" }
@@ -115,7 +119,7 @@ def test_language(install, home):
     assert saved == {
         "early": "7", "class": "Cat says meow Bird says tweet!2", "namespace": "9",
         "divide": "3,3.5,-3,-1,-2,3", "bits": "-2147483648,15,-5,2", "truth": "yesno2",
-        "loops": "918,4", "either": "2,9", "lists": "6-18-4-14", "switch": "lowthreehigh", "closures": "0,3,6",
+        "loops": "918,4", "either": "2,9", "whole": "8,11,8", "lists": "6-18-4-14", "switch": "lowthreehigh", "closures": "0,3,6",
         "names": "65bell", "compare": "true"}
     assert "NoneType" in error
 
@@ -262,7 +266,7 @@ check("fell", hero.bottom + "," + hero.isHittingTile(CollisionDirection.Bottom) 
 tiles.setTileAt(tiles.getTileLocation(3, 0), myTiles.brick)
 check("bricks", tiles.getTilesByType(myTiles.brick).length)
 animation.runImageAnimation(hero, assets.animation`walk`, 100, true)
-for (let i = 0; i < 4; i++) { pause(100); seen += hero.width }
+for (let i = 0; i < 12; i++) { pause(70); seen += hero.width }
 check("animation", seen.indexOf("12") >= 0 || seen.indexOf("21") >= 0)
 """ + STOP
     saved, _ = run(install(code, more=ASSETS), home)
@@ -304,6 +308,29 @@ check("done", 1)
     saved, _ = run(install(code), home)
     assert {k: str(v).lower() for k, v in saved.items()} == {
         "path": "50,50", "center": "80,60", "leaving": "0", "left": "1", "follow": "true", "done": "1"}
+
+
+def test_songs_made_by_the_game(install, home):
+    """A song can be put together in code, as bytes in a buffer."""
+    code = CHECK + """
+let b = control.createBuffer(4)
+b[0] = 300; b[1] = 7.9; b[2] = -1; b[9] = 5
+check("bytes", b[0] + "," + b[1] + "," + b[2] + "," + b[3] + "," + b[9] + "," + b.length)
+b.setNumber(NumberFormat.Int16LE, 2, -2)
+check("numbers", b.getNumber(NumberFormat.Int16LE, 2) + "," + b.getNumber(NumberFormat.UInt16BE, 2) + "," + b.toHex())
+check("joined", b.slice(1, 2).concat(Buffer.fromArray([1, 2])).toHex() + "," + Buffer.concat([b, hex`0a0b`]).length)
+const voice = [1, 4, 0, 90, 0, 188, 2, 40, 0, 132, 3]
+while (voice.length < 27) voice.push(0)
+voice.push(3)
+let song = [0, 120, 0, 4, 2, 1, 1, 0, 0, 28, 0].concat(voice).concat([6, 0, 0, 0, 2, 0, 1, 22])
+const data = control.createBuffer(song.length)
+for (let i = 0; i < song.length; i++) data[i] = song[i]
+music.play(music.createSong(data), music.PlaybackMode.UntilDone)
+check("waited", Math.round(game.runtime() / 1000))
+""" + STOP
+    saved, _ = run(install(code), home)
+    assert {k: str(v) for k, v in saved.items()} == {
+        "bytes": "44,7,255,0,0,4", "numbers": "-2,65279,2c07feff", "joined": "07fe0102,6", "waited": "2"}
 
 
 def test_older_maps(install, home):

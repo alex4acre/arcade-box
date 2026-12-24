@@ -15,6 +15,7 @@ import math
 import os
 import random
 import re
+import struct
 import sys
 import threading
 import time
@@ -528,8 +529,90 @@ def img(text):
     return _read_picture(text).clone()
 
 
+class NumberFormat:
+    Int8LE, UInt8LE, Int16LE, UInt16LE, Int32LE, Int8BE, UInt8BE, Int16BE = range(1, 9)
+    UInt16BE, Int32BE, UInt32LE, UInt32BE, Float32LE, Float64LE, Float32BE, Float64BE = range(9, 17)
+
+
+# How struct writes each of them
+_FORMATS = dict(enumerate("<b <B <h <H <i >b >B >h >H >i <I >I <f <d >f >d".split(), 1))
+
+
+class Buffer(bytearray):
+    """Bytes a game can change. As in MakeCode, numbers that are too big are cut
+    off, and nothing happens outside the buffer."""
+    length = property(len)
+
+    def __getitem__(self, at):
+        if isinstance(at, slice):
+            return Buffer(bytearray.__getitem__(self, at))
+        return bytearray.__getitem__(self, int(at)) if 0 <= at < len(self) else 0
+
+    def __setitem__(self, at, value):
+        if isinstance(at, slice):
+            bytearray.__setitem__(self, at, value)
+        elif 0 <= at < len(self):
+            bytearray.__setitem__(self, int(at), int(value or 0) & 255)
+
+    getUint8, setUint8 = __getitem__, __setitem__
+
+    def getNumber(self, kind, at):
+        size = struct.calcsize(_FORMATS[kind])
+        return struct.unpack_from(_FORMATS[kind], self, int(at))[0] if 0 <= at <= len(self) - size else 0
+
+    def setNumber(self, kind, at, value):
+        code = _FORMATS[kind]
+        size = struct.calcsize(code)
+        if not 0 <= at <= len(self) - size:
+            return
+        if code[1] in "fd":
+            data = struct.pack(code, value)
+        else:
+            data = (int(value) & (1 << size * 8) - 1).to_bytes(size, "little" if code[0] == "<" else "big")
+        self.write(at, data)
+
+    def fill(self, value, start=0, length=-1):
+        for at in range(int(start), len(self) if length < 0 else min(len(self), int(start + length))):
+            self[at] = value
+
+    def slice(self, start=0, length=-1):
+        start = int(start if start >= 0 else max(0, len(self) + start))
+        return self[start:None if length < 0 else int(start + length)]
+
+    def concat(self, other=None):
+        """Either one.concat(other) or Buffer.concat([one, other])"""
+        return Buffer(b"".join(map(bytes, self if isinstance(self, list) else (self, other))))
+
+    def write(self, at, other):
+        for i, value in enumerate(bytes(other)):
+            self[at + i] = value
+
+    def equals(self, other):
+        return other is not None and bytes(self) == bytes(other)
+
+    def toHex(self):
+        return bytes(self).hex()
+
+    @staticmethod
+    def create(size):
+        return Buffer(max(0, int(size)))
+
+    @staticmethod
+    def fromArray(values):
+        return Buffer(int(v or 0) & 255 for v in values)
+
+    @staticmethod
+    def fromHex(text):
+        return Buffer(bytes.fromhex(text))
+
+
+class pins:
+    createBuffer = Buffer.create
+    createBufferFromArray = Buffer.fromArray
+
+
 def hex(text):
-    return bytes.fromhex("".join(text.split()))
+    return Buffer.fromHex("".join(text.split()))
 
 
 class helpers:
@@ -727,6 +810,7 @@ class control:
         _start(body)
 
     inBackground = runInParallel
+    createBuffer = Buffer.create
 
     @staticmethod
     def millis():
@@ -2392,6 +2476,8 @@ class _Song(_Playable):
     """A song from the asset editor: several instruments and a drum kit"""
 
     def __init__(self, data):
+        data = bytes(data)
+
         def number(at):
             return data[at] | data[at + 1] << 8
         self.tick = 60000 / max(1, number(1)) / max(1, data[4])
@@ -2796,7 +2882,7 @@ def _play(folder, files, display, controls):
 
 
 # names in this file that games shouldn't see
-PRIVATE = set("""game_shown makecode_animation makecode_effects base64 functools json math os random re sys threading time types Path pygame makecode_font Controls numpy W H FRAME
+PRIVATE = set("""game_shown makecode_animation makecode_effects base64 functools json math os random re struct sys threading time types Path pygame makecode_font Controls numpy W H FRAME
 RATE DEFAULT_PALETTE Font PRIVATE run rt screen annotations parseColor""".split())
 
 

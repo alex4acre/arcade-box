@@ -53,7 +53,34 @@ interface Array<T> {
     _pickRandom(): T
     [i: number]: T
 }
-interface Buffer { readonly length: number }
+interface Buffer {
+    readonly length: number
+    getUint8(at: number): number
+    setUint8(at: number, value: number): void
+    getNumber(format: NumberFormat, at: number): number
+    setNumber(format: NumberFormat, at: number, value: number): void
+    fill(value: number, start?: number, length?: number): void
+    slice(start?: number, length?: number): Buffer
+    concat(other: Buffer): Buffer
+    write(at: number, other: Buffer): void
+    equals(other: Buffer): boolean
+    toHex(): string
+    [i: number]: number
+}
+declare namespace Buffer {
+    function create(size: number): Buffer
+    function fromArray(bytes: number[]): Buffer
+    function fromHex(text: string): Buffer
+    function concat(buffers: Buffer[]): Buffer
+}
+declare enum NumberFormat {
+    Int8LE = 1, UInt8LE, Int16LE, UInt16LE, Int32LE, Int8BE, UInt8BE, Int16BE, UInt16BE, Int32BE,
+    UInt32LE, UInt32BE, Float32LE, Float64LE, Float32BE, Float64BE
+}
+declare namespace pins {
+    function createBuffer(size: number): Buffer
+    function createBufferFromArray(bytes: number[]): Buffer
+}
 
 declare function parseInt(s: string): number
 declare function parseFloat(s: string): number
@@ -433,6 +460,7 @@ declare namespace info {
 declare namespace control {
     function runInParallel(body: () => void): void
     function inBackground(body: () => void): void
+    function createBuffer(size: number): Buffer
     function millis(): number
 }
 

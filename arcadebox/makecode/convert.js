@@ -330,6 +330,7 @@ const BINARY = {
     [K.GreaterThanEqualsToken]: [">=", P.COMPARE], [K.AmpersandToken]: ["&", P.BITAND], [K.BarToken]: ["|", P.BITOR],
     [K.CaretToken]: ["^", P.XOR]
 }
+const BITS = [K.AmpersandToken, K.BarToken, K.CaretToken]
 const COMPOUND = {
     [K.PlusEqualsToken]: K.PlusToken, [K.MinusEqualsToken]: K.MinusToken, [K.AsteriskEqualsToken]: K.AsteriskToken,
     [K.SlashEqualsToken]: K.SlashToken, [K.PercentEqualsToken]: K.PercentToken, [K.AmpersandEqualsToken]: K.AmpersandToken,
@@ -396,6 +397,10 @@ function binary(op, leftNode, rightNode, node) {
     const known = BINARY[op]
     if (!known) return problem(node, `"${node.getText().slice(0, 40)}"`)
     const [word, prec] = known
+    if (BITS.indexOf(op) >= 0) {        // Python refuses these for 180.0, even though it's whole
+        const side = (n, min) => isInt(n) ? at(n, min) : `int(${plain(n)})`
+        return [`${side(leftNode, prec)} ${word} ${side(rightNode, prec + 1)}`, prec]
+    }
     const compare = prec == P.COMPARE
     return [`${at(leftNode, compare ? prec + 1 : prec)} ${word} ${at(rightNode, prec + 1)}`, prec]
 }
@@ -743,7 +748,7 @@ function change(node) {     // an assignment, ++ or --
     const plainOp = COMPOUND[op]
     if (!plainOp) { problem(node, `"${node.getText().slice(0, 40)}"`); return }
     if (plainOp == K.PlusToken && isString(node.left)) emit(`${target(node.left)} += ${isString(node.right) ? plain(node.right) : asText(node.right)}`)
-    else if (BINARY[plainOp] && !(plainOp == K.SlashToken && !isNonZero(node.right))) emit(`${target(node.left)} ${BINARY[plainOp][0]}= ${plain(node.right)}`)
+    else if (BINARY[plainOp] && !(BITS.indexOf(plainOp) >= 0 && !(isInt(node.left) && isInt(node.right))) && !(plainOp == K.SlashToken && !isNonZero(node.right))) emit(`${target(node.left)} ${BINARY[plainOp][0]}= ${plain(node.right)}`)
     else emit(`${target(node.left)} = ${binary(plainOp, node.left, node.right, node)[0]}`)
 }
 
