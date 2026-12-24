@@ -1,4 +1,6 @@
-"""Finds games in someone's public GitHub repositories and downloads them.
+"""Finds games in people's public GitHub repositories and downloads them.
+
+A place to look, or source, is a person ("someone") or one repository ("someone/game").
 
 A game is any folder with a game.json in it, or a MakeCode pxt.json: a whole repository, or folders
 inside one, such as games/my-game/. No login is used or needed.
@@ -21,6 +23,9 @@ RAW = "https://raw.githubusercontent.com"
 ZIP = "https://codeload.github.com"
 MAX_DOWNLOAD = 300 * 1024 * 1024
 MAX_DEPTH = 4
+# What GitHub calls the main language of repositories that could be games. Used
+# to skip the rest of somebody else's, because lookups are limited.
+LANGUAGES = {"TypeScript", "JavaScript", "Python", "Makefile", "HTML", None}
 looking = threading.Lock()      # one look at a time, as they share the cache file
 
 
@@ -46,6 +51,18 @@ class RemoteGame:
 
 def valid_user(name):
     return bool(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", name))
+
+
+def clean_source(text):
+    """What was typed, or pasted as a link, as "someone" or "someone/game"."""
+    text = re.sub(r"^(https?://)?(www\.)?github\.com/", "", text.strip(), flags=re.I)
+    return "/".join(text.strip("/").split("/")[:2]).removesuffix(".git")
+
+
+def valid_source(source):
+    user, slash, repo = source.partition("/")
+    return valid_user(user) and (not slash or bool(re.fullmatch(r"[A-Za-z0-9._-]{1,100}", repo))
+                                 and repo not in (".", ".."))
 
 
 def open_url(url):
@@ -81,6 +98,8 @@ def fetch_json(url):
 
 
 def list_repos(user):
+    if "/" in user:
+        return [fetch_json(f"{API}/repos/{user}")]
     repos, page = [], 1
     while True:
         batch = fetch_json(f"{API}/users/{quote(user)}/repos?per_page=100&sort=pushed&page={page}")
@@ -151,29 +170,48 @@ def cache_file():
     return data_dir() / "github-cache-2.json"
 
 
+def all_cached_games(sources):
+    """The games found in all these places last time, each once."""
+    games = {g.id: g for source in sources for g in cached_games(source)}
+    return sorted(games.values(), key=lambda g: g.name.lower())
+
+
+def find_all_games(sources, progress=lambda text: None):
+    """Look everywhere, even if one place has a problem. Returns that problem or ""."""
+    problem = ""
+    for i, source in enumerate(sources):
+        try:
+            find_games(source, progress, everything=i == 0)
+        except GitHubError as e:
+            problem = problem or (f"{source}: {e}" if i else str(e))
+    return problem
+
+
 def cached_games(user):
     repos = read_json(cache_file(), {}).get(user.lower(), {})
     games = [RemoteGame(**g) for r in repos.values() for g in r["games"]]
     return sorted(games, key=lambda g: g.name.lower())
 
 
-def find_games(user, progress=lambda text: None):
-    """All games in a user's public repositories.
+def find_games(user, progress=lambda text: None, everything=True):
+    """All games in a user's public repositories, or in one repository.
 
     GitHub allows 60 lookups an hour without a login, so repositories that
     haven't changed since last time come from the cache.
     """
-    if not valid_user(user):
+    if not valid_source(user):
         raise GitHubError("Set your GitHub name in Settings first.")
     with looking:
-        return _find_games(user, progress)
+        return _find_games(user, progress, everything)
 
 
-def _find_games(user, progress):
-    progress("Looking at your GitHub...")
+def _find_games(user, progress, everything):
+    progress(f"Looking at {user}...")
     cache = read_json(cache_file(), {})
     before, after = cache.get(user.lower(), {}), {}
     repos = list_repos(user)
+    if not everything and "/" not in user:
+        repos = [r for r in repos if r.get("language") in LANGUAGES]
     try:
         for i, repo in enumerate(repos):
             name = repo["full_name"]

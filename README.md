@@ -20,6 +20,10 @@ Choose **Settings > Update and restart** to download it, install anything it
 needs and start it. If your Pi asks for a password for `sudo`, Arcade Box tells
 you to run `./install.sh` in a terminal to finish.
 
+**Settings > Other people's games** adds up to six more places to look: a GitHub
+name for all of someone's games, or `name/repository` for one. Their MakeCode
+and Pygame games then show up in **Get Games** too.
+
 The Pi can only download from **public** repositories. No GitHub login is
 stored on it.
 
@@ -150,7 +154,7 @@ namespace ArcadeBox {
 }
 ```
 
-**Games are programs that run on your computer.** Only use a GitHub name you trust.
+**Games are programs that run on your computer.** Only use GitHub names you trust.
 
 ## Adding other platforms
 

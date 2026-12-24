@@ -121,6 +121,71 @@ def test_find_install_and_update(monkeypatch):
     assert game.version == "v2" != library.installed_games()[0].version
 
 
+def test_sources():
+    clean = github.clean_source
+    assert clean(" https://github.com/Some-One/a.game/tree/main ") == "Some-One/a.game"
+    assert clean("someone/game.git") == "someone/game" and clean("someone/") == "someone"
+    assert all(map(github.valid_source, ["a", "a/b", "a/b.c_d-e"]))
+    assert not any(map(github.valid_source, ["", "/b", "a/", "a/..", "a/b/c", "a/b?c", "a b/c"]))
+
+
+def test_other_peoples_games(app, stick, monkeypatch):
+    fake = FakeGitHub(monkeypatch)
+    real = fake.open_url
+    names = {"them": "Theirs", "one": "Just One"}
+
+    def open_url(url):
+        for name, title in names.items():
+            repo = {**fake.repo, "full_name": f"{name}/repo", "language": "TypeScript"}
+            if f"/users/{name}/" in url:
+                work = {**repo, "full_name": f"{name}/work", "name": "work", "language": "C++"}
+                return io.BytesIO(json.dumps([repo, work]).encode())
+            if url.endswith(f"/repos/{name}/repo"):
+                return io.BytesIO(json.dumps(repo).encode())
+            assert f"{name}/work" not in url, "not worth a lookup"
+            if f"/{name}/repo/main/" in url:
+                return io.BytesIO(json.dumps({"name": title}).encode())
+        if "nobody" in url:
+            raise github.GitHubError("GitHub couldn't find that. Is the name right?")
+        return real(url)
+    monkeypatch.setattr(github, "open_url", open_url)
+
+    def add(text, answer=1):
+        app.choose_sources()
+        next(act for label, act in app.dialog[1] if label.startswith("+"))()
+        app.typing = text
+        app.finish_typing()
+        if app.dialog and "trust" in app.dialog[0]:
+            app.dialog[1][answer][1]()
+        app.dialog = None
+        finish_job(app)
+
+    app.refresh()
+    finish_job(app)
+    add("them", answer=0)
+    assert app.others == [] and len(app.remote) == 1, "said no"
+    add("them")
+    assert app.others == ["them"] and "1 game found" in app.message[0]
+    add("https://github.com/one/repo")
+    add("Them")
+    assert "already" in app.message[0]
+    add("nobody")
+    assert "couldn't find" in app.message[0]
+    assert app.others == ["them", "one/repo"]
+    assert sorted(g.name for g in app.remote) == ["Good Game", "Just One", "Theirs"]
+    assert App(windowed=True).others == app.others, "remembered"
+
+    # One of them being gone doesn't hide the others.
+    names.pop("them")
+    monkeypatch.setattr(github, "open_url", lambda url: (_ for _ in ()).throw(github.GitHubError("gone"))
+                        if "/users/them/" in url else open_url(url))
+    app.refresh()
+    finish_job(app)
+    assert app.message[0] == "them: gone" and len(app.remote) == 3
+    app.remove_source("them")
+    assert sorted(g.name for g in app.remote) == ["Good Game", "Just One"]
+
+
 def test_offline_keeps_cached_list(monkeypatch):
     fake = FakeGitHub(monkeypatch)
     github.find_games("me")
@@ -293,7 +358,7 @@ def test_whole_trip_with_only_a_controller(app, stick, monkeypatch):
     press(app, stick, 0)            # remove
     assert app.games == []
     press(app, stick, 12)           # Settings
-    for _ in range(6):
+    for _ in range(7):
         press(app, stick, 11)
     press(app, stick, 0)            # exit
     assert not app.running
@@ -430,7 +495,7 @@ def test_games_are_checked_in_the_background(app, monkeypatch):
     monkeypatch.setattr(github, "cached_games", lambda user: list(found))
     looks = []
 
-    def find(user, progress=None):
+    def find(user, progress=None, everything=True):
         looks.append(user)
         if len(looks) > 1:
             raise github.GitHubError("offline")
@@ -547,16 +612,16 @@ def test_reads_what_real_devices_send(monkeypatch):
 def test_greyed_out_without_bluetooth(app, stick, monkeypatch):
     monkeypatch.setattr(bluetooth, "add_controller", lambda *a: pytest.fail("tried anyway"))
     monkeypatch.setattr(bluetooth, "status", lambda: ("This Pi has no Bluetooth", 0))
-    app.tab, app.rows[2] = 2, 1
+    app.tab, app.rows[2] = 2, 2
     deadline = time.monotonic() + 5
     while not app.bluetooth[0] and time.monotonic() < deadline:
         app.check_bluetooth()
         app.frame()
-    assert [r[1] for r in app.settings_rows()[1:3]] == ["Not available"] * 2
+    assert [r[1] for r in app.settings_rows()[2:4]] == ["Not available"] * 2
     press(app, stick, 0)
     assert app.message[0] == "This Pi has no Bluetooth"
     app.bluetooth = "", 0
-    assert [r[1] for r in app.settings_rows()[1:3]] == ["Bluetooth", "None paired"]
+    assert [r[1] for r in app.settings_rows()[2:4]] == ["Bluetooth", "None paired"]
 
 
 JOYCONS = {"left": "050000007e0500000620000001800000", "right": "050000007e0500000720000001800000"}
@@ -694,7 +759,7 @@ def test_pi_updates_ask_for_a_password(app, stick, monkeypatch):
         press(app, stick, 0)
 
     choose("Automatic Pi updates")
-    assert app.typing == "" and len(app.settings_rows()) == 8
+    assert app.typing == "" and len(app.settings_rows()) == 9
     key("Done")
     finish_job(app)
     assert not state.on and "password" in app.message[0]

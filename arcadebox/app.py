@@ -19,6 +19,7 @@ CHECK_EVERY = 6 * 60 * 60     # seconds between looks for a new Arcade Box
 CHECK_GAMES_EVERY = 60 * 60   # and for new versions of the games
 ROWS, ROW_H, LIST_TOP = 7, 34, 62
 LETTERS = ["abcdefghij", "klmnopqrst", "uvwxyz-", "0123456789"]
+MAX_SOURCES = 6         # other people, as many as fit in the menu
 # For passwords, one page at a time
 PAGES = [["abcdefghij", "klmnopqrst", "uvwxyz-_.@", "0123456789"],
          ["ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-_.@", "0123456789"],
@@ -66,6 +67,7 @@ class App:
         self.dialog = None      # (title, [(label, action), ...])
         self.dialog_row = 0
         self.typing = None      # the GitHub name or password while it's being typed
+        self.adding = False     # is it somebody else's name being typed?
         self.use_password = None    # what to do with it, if it's a password
         self.page = 0
         self.pi = system.pi_updates()
@@ -81,6 +83,9 @@ class App:
         self.look_at = time.monotonic() + CHECK_GAMES_EVERY
         settings = read_json(self.settings_file(), {})
         self.user = settings.get("github_user") or system.guess_github_user()
+        others = settings.get("sources")
+        self.others = [s for s in others if isinstance(s, str) and github.valid_source(s)][:MAX_SOURCES] \
+            if isinstance(others, list) else []
         library.recover()
         self.reload_games()
         if not self.games:
@@ -108,7 +113,14 @@ class App:
     def reload_games(self):
         self.games = library.installed_games()
         self.versions = {g.id: g.version for g in self.games}
-        self.remote = github.cached_games(self.user) if self.user else []
+        self.remote = github.all_cached_games(self.sources())
+
+    def sources(self):
+        """Everywhere to look for games."""
+        return ([self.user] if self.user else []) + self.others
+
+    def save_settings(self):
+        write_json(self.settings_file(), {"github_user": self.user, "sources": self.others})
 
     # --- drawing -----------------------------------------------------------
 
@@ -233,13 +245,14 @@ class App:
 
     def draw_remote(self):
         if not self.remote:
-            if self.user:
-                return self.draw_empty(f"No games found for {self.user}", "Press A to look on GitHub.")
+            if self.sources():
+                return self.draw_empty(f"No games found for {', '.join(self.sources())[:40]}", "Press A to look on GitHub.")
             return self.draw_empty("Whose games?", "Set your GitHub name in Settings.")
         self.draw_list([(g.name, *self.status(g)) for g in self.remote], 380)
         g = self.remote[self.rows[1]]
         self.draw_details(g.name, g.description, library.Path(g.cover) if g.cover else None,
-                          self.kind(g.type), g.repo.split("/")[1])
+                          self.kind(g.type),
+                          g.repo.split("/")[g.repo.split("/")[0].lower() == self.user.lower()])
 
     @staticmethod
     def kind(name):
@@ -255,6 +268,7 @@ class App:
     def settings_rows(self):
         rows = [
             ("GitHub name", self.user or "not set", self.edit_name),
+            ("Other people's games", str(len(self.others) or "None"), self.choose_sources),
             *self.bluetooth_rows(),
             ("Controller setup", "", self.choose_setup),
             *self.player_rows(),
@@ -316,10 +330,11 @@ class App:
             y = box.y + 46 + i * 32
             if i == self.dialog_row:
                 pygame.draw.rect(self.screen, LINE, (box.x + 14, y, 352, 28), border_radius=6)
-            self.text(label, W // 2, y + 6, 22, TEXT, center=True)
+            self.text(label, W // 2, y + 6, 22, TEXT, 340, center=True)
 
     def draw_typing(self):
-        self.text("Your Pi's password" if self.use_password else "GitHub name", W // 2, 24, 34, ACCENT, center=True)
+        self.text("Your Pi's password" if self.use_password else "Their name, or name/repository" if self.adding
+                  else "GitHub name", W // 2, 24, 34, ACCENT, center=True)
         pygame.draw.rect(self.screen, PANEL, (120, 60, 400, 36), border_radius=6)
         shown = "*" * min(len(self.typing), 30) if self.use_password else self.typing
         self.text(shown + "_", 132, 68, 26, TEXT, 380)
@@ -340,13 +355,61 @@ class App:
         self.job = Job(work, done)
 
     def refresh(self):
-        user = self.user
+        sources = self.sources()
+        if not sources:
+            return self.say("Set your GitHub name in Settings first.", BAD)
         self.look_at = time.monotonic() + CHECK_GAMES_EVERY
 
-        def done(games):
+        def done(problem):
             self.reload_games()
-            self.say(f"Found {len(games)} game{'' if len(games) == 1 else 's'}.", GOOD)
-        self.start_job(lambda progress: github.find_games(user, progress), done)
+            if problem:
+                return self.say(problem, BAD)
+            self.say(f"Found {len(self.remote)} game{'' if len(self.remote) == 1 else 's'}.", GOOD)
+        self.start_job(lambda progress: github.find_all_games(sources, progress), done)
+
+    def choose_sources(self):
+        """Whose games to list, besides your own."""
+        options = [(name, lambda n=name: self.open_dialog(n, [
+            ("Keep", self.choose_sources),
+            ("Remove from the list", lambda: self.remove_source(n))])) for name in self.others]
+        if len(self.others) < MAX_SOURCES:
+            options.append(("+ Add a name", self.type_source))
+        self.open_dialog("Other people's games", options + [("Done", lambda: None)])
+
+    def remove_source(self, name):
+        self.others.remove(name)
+        self.save_settings()
+        self.reload_games()
+        self.say(f"{name} is off the list. Games you installed stay.", GOOD)
+
+    def type_source(self):
+        self.say("A GitHub name lists all their games. name/repository lists just one.")
+        self.typing, self.cursor, self.adding = "", [0, 0], True
+
+    def add_source(self, name):
+        def add():
+            def done(problem):
+                games = github.cached_games(name)
+                if problem and not games:
+                    return self.say(problem, BAD)
+                self.others.append(name)
+                self.save_settings()
+                self.reload_games()
+                self.say(problem or f"{name}: {len(games)} game{'' if len(games) == 1 else 's'} found."
+                         f"{' See Get Games.' if games else ''}", BAD if problem else GOOD)
+
+            def look(progress):
+                try:
+                    github.find_games(name, progress, everything=False)
+                except github.GitHubError as e:
+                    return str(e)       # there may still be some games
+                return ""
+            self.start_job(look, done)
+
+        # Games are programs, so this is the moment to think about it.
+        self.open_dialog(f"Do you trust {name.split('/')[0]}?", [
+            ("No", lambda: None),
+            ("Yes, their games may run on this Pi", add)])
 
     def install(self, game):
         def done(_):
@@ -398,12 +461,14 @@ class App:
 
     def stop_typing(self):
         self.typing = self.use_password = None
+        self.adding = False
         self.controls.wait_for_release()
 
     def keys(self):
         """The on-screen keyboard, as rows of keys."""
         if not self.use_password:
-            return [list(row) for row in LETTERS] + [["Done"]]
+            letters = LETTERS[:2] + ["uvwxyz-_./"] + LETTERS[3:] if self.adding else LETTERS
+            return [list(row) for row in letters] + [["Done"]]
         following = ("Capitals", "Symbols", "Small letters")[self.page]
         return [list(row) for row in PAGES[self.page]] + [[following], ["Done"]]
 
@@ -412,13 +477,22 @@ class App:
             use, password = self.use_password, self.typing
             self.stop_typing()
             return use(password)
+        if self.adding:
+            name = github.clean_source(self.typing)
+            if name and not github.valid_source(name):
+                return self.say("Type a GitHub name, or name/repository.", BAD)
+            self.stop_typing()
+            self.say("")
+            if name.lower() in [s.lower() for s in self.sources()]:
+                return self.say(f"{name} is already on the list.")
+            return self.add_source(name) if name else None
         name = self.typing.strip()
         if name and not github.valid_user(name):
             return self.say("GitHub names only use letters, numbers and dashes.", BAD)
         self.stop_typing()
         if name != self.user:
             self.user = name
-            write_json(self.settings_file(), {"github_user": name})
+            self.save_settings()
             self.reload_games()
         self.say("")
 
@@ -494,10 +568,10 @@ class App:
             ids = [g.id for g in self.remote]
             if chosen in ids:
                 self.rows[1] = ids.index(chosen)
-        elif self.user and time.monotonic() >= self.look_at:
+        elif self.sources() and time.monotonic() >= self.look_at:
             self.look_at = time.monotonic() + CHECK_GAMES_EVERY
-            user = self.user
-            self.looking = Job(lambda progress: github.find_games(user), None)
+            sources = self.sources()
+            self.looking = Job(lambda progress: github.find_all_games(sources), None)
 
     def close(self):
         self.running = False
@@ -748,8 +822,9 @@ class App:
             elif self.use_password:
                 if event.unicode.isprintable():
                     self.typing = (self.typing + event.unicode)[:200]
-            elif event.unicode.isascii() and (event.unicode.isalnum() or event.unicode == "-"):
-                self.typing = (self.typing + event.unicode)[:39]
+            elif event.unicode.isascii() and (event.unicode.isalnum() or event.unicode == "-"
+                                              or self.adding and event.unicode and event.unicode in "_./:"):
+                self.typing = (self.typing + event.unicode)[:self.longest()]
         x, y = self.step()
         rows = self.keys()
         r = (self.cursor[0] + y) % len(rows)
@@ -764,7 +839,10 @@ class App:
             elif len(key) > 1:
                 self.page = (self.page + 1) % len(PAGES)
             else:
-                self.typing = (self.typing + key)[:200 if self.use_password else 39]
+                self.typing = (self.typing + key)[:self.longest()]
+
+    def longest(self):
+        return 200 if self.use_password or self.adding else 39
 
     def frame(self):
         events = pygame.event.get()
