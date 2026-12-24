@@ -140,6 +140,24 @@ def set_pi_updates(on, restart, password=None):
     return True, "Automatic Pi updates are " + ("on." if on else "off.")
 
 
+class PowerError(Exception):
+    """A problem worded so it can go straight on the screen."""
+
+
+def power_off(restart=False):
+    """Shut down properly, so nothing on the SD card gets damaged."""
+    what = "reboot" if restart else "poweroff"
+    # Whoever sits at the Pi may do this. The second is for when someone else is logged in too.
+    for command in (["systemctl", "--no-ask-password", what], ["sudo", "-n", "systemctl", what]):
+        try:
+            if subprocess.run(command, capture_output=True, stdin=subprocess.DEVNULL, timeout=30).returncode == 0:
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+    raise PowerError(f"This Pi won't let Arcade Box {'restart' if restart else 'shut'} it{'' if restart else ' down'}. "
+                     "Use Exit to desktop and the desktop's menu.")
+
+
 def autostart_file():
     config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
     return Path(config) / "autostart" / "arcade-box.desktop"

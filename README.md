@@ -16,42 +16,42 @@ cd arcade-box
 ```
 
 **Update ready** appears at the top of the screen when there's a new version.
-Choose **Settings > Update and restart** to download it, install anything it
+Choose **System > Updates > Update and restart** to download it, install anything it
 needs and start it. If your Pi asks for a password for `sudo`, Arcade Box tells
 you to run `./install.sh` in a terminal to finish.
 
-**Settings > Other people's games** adds up to six more places to look: a GitHub
+**System > Games > Other people's games** adds up to six more places to look: a GitHub
 name for all of someone's games, or `name/repository` for one. Their MakeCode
 and Pygame games then show up in **Get Games** too.
 
 The Pi can only download from **public** repositories. No GitHub login is
 stored on it.
 
-To pair a new Bluetooth controller, choose **Settings > Add a controller** and
+To pair a new Bluetooth controller, choose **System > Controllers > Add a controller** and
 hold its pairing button until the lights run. On a Joy-Con that's the tiny round
 button between SL and SR. Add two Joy-Cons one at a time. For the very first
 controller, use a keyboard to get there. After that, pressing a button on a
 paired controller reconnects it, also after the Pi restarts. The Pi can't wake a
-sleeping controller by itself. **Settings > Remove a controller** unpairs one.
+sleeping controller by itself. **System > Controllers > Remove a controller** unpairs one.
 
 Joy-Cons work straight away, held sideways with SL and SR on top. A and B are
 the right and bottom buttons, X and Y the top and left ones, and the menu button
 is **-** or **+**. The first time you press a button on any other controller,
 Arcade Box asks you to press each control once. Hold the controller the way you'll play. You can redo
-this in **Settings > Controller setup**, which also puts a Joy-Con back to
+this in **System > Controllers > Controller setup**, which also puts a Joy-Con back to
 the standard buttons.
 
-**Settings > Sound comes out of** picks the TV or the headphone jack, and plays
+**System > Sound > Sound comes out of** picks the TV or the headphone jack, and plays
 three notes so you know it works. **Volume** is just below it. MakeCode games
 with songs also have **Music** in their pause menu.
 
-**Settings > Automatic Pi updates** keeps the operating system up to date. The
+**System > Updates > Automatic Pi updates** keeps the operating system up to date. The
 Pi installs updates by itself about once a day, with Debian's
 `unattended-upgrades`, even when Arcade Box is closed. You can choose whether it
 restarts at 4 AM when an update needs that. If your Pi wants a password, Arcade
 Box asks for it each time you change this, passes it to `sudo` and forgets it.
-Turn the Pi off with **Shut down** rather than pulling the plug, in case it's
-in the middle of an update.
+Turn the Pi off with **System > Shut down** rather than pulling the plug, in case
+it's in the middle of an update. The same menu can restart it.
 
 ## Controls
 
@@ -65,7 +65,7 @@ in the middle of an update.
 
 ### Two players
 
-Add both Joy-Cons, one at a time. **Settings > Player 1** shows who is player 1, and swaps them. In menus and games for one player, every
+Add both Joy-Cons, one at a time. **System > Controllers > Player 1** shows who is player 1, and swaps them. In menus and games for one player, every
 controller works.
 
 Controller setup also asks for X, Y and the shoulder buttons (SL and SR on a

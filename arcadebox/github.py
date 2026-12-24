@@ -208,7 +208,7 @@ def find_games(user, progress=lambda text: None, everything=True):
     haven't changed since last time come from the cache.
     """
     if not valid_source(user):
-        raise GitHubError("Set your GitHub name in Settings first.")
+        raise GitHubError("Set your GitHub name in System > Games first.")
     with looking:
         return _find_games(user, progress, everything)
 

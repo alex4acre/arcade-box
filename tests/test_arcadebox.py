@@ -344,6 +344,18 @@ def app(monkeypatch, stick):
     return app
 
 
+def all_rows(app):
+    """Everything in System, whatever category it's in."""
+    return [row for _, rows in app.categories().values() for row in rows] + [r for r in app.system_rows() if r[0] not in app.categories()]
+
+
+def open_row(app, stick, label):
+    """Go to it in System like a player would, and press A."""
+    app.tab, app.category = 2, next((n for n, (_, rows) in app.categories().items() if label in [r[0] for r in rows]), None)
+    app.rows[2] = [r[0] for r in app.system_rows()].index(label)
+    press(app, stick, 0)
+
+
 def press(app, stick, button):
     stick.buttons[button] = 1
     app.frame()
@@ -423,7 +435,7 @@ def test_whole_trip_with_only_a_controller(app, stick, monkeypatch):
     press(app, stick, 0)            # remove
     assert app.games == []
     press(app, stick, 12)           # Settings
-    for _ in range(8):
+    for _ in range(5):
         press(app, stick, 11)
     press(app, stick, 0)            # exit
     assert not app.running
@@ -432,7 +444,7 @@ def test_whole_trip_with_only_a_controller(app, stick, monkeypatch):
 def test_type_a_name_with_the_controller(app, stick):
     app.tab, app.user = 2, ""
     app.frame()
-    press(app, stick, 0)
+    open_row(app, stick, "GitHub name")
     press(app, stick, 13)
     press(app, stick, 0)
     assert app.typing == "b"
@@ -544,7 +556,7 @@ def test_update_alert_and_menu(app, monkeypatch):
     deadline = time.monotonic() + 5
     while not app.update_ready and time.monotonic() < deadline:
         app.frame()
-    [(_, note, action)] = [r for r in app.settings_rows() if r[0] == "Update and restart"]
+    [(_, note, action)] = [r for r in all_rows(app) if r[0] == "Update and restart"]
     assert note == "Ready"
     monkeypatch.setattr(system, "update_app", lambda progress: (True, "Updated!"))
     action()
@@ -590,7 +602,7 @@ def test_games_are_checked_in_the_background(app, monkeypatch):
 
 def test_swap_players(app, stick, monkeypatch):
     def players():
-        return [r for r in app.settings_rows() if r[0].startswith("Player 1")]
+        return [r for r in all_rows(app) if r[0].startswith("Player 1")]
     assert not players(), "only with two controllers"
     other = FakeStick("other")
     monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: [stick, other])
@@ -695,16 +707,16 @@ def test_reads_what_real_devices_send(monkeypatch):
 def test_greyed_out_without_bluetooth(app, stick, monkeypatch):
     monkeypatch.setattr(bluetooth, "add_controller", lambda *a: pytest.fail("tried anyway"))
     monkeypatch.setattr(bluetooth, "status", lambda: ("This Pi has no Bluetooth", 0))
-    app.tab, app.rows[2] = 2, 2
+    app.tab, app.category, app.rows[2] = 2, "Controllers", 1
     deadline = time.monotonic() + 5
     while not app.bluetooth[0] and time.monotonic() < deadline:
         app.check_bluetooth()
         app.frame()
-    assert [r[1] for r in app.settings_rows()[2:4]] == ["Not available"] * 2
+    assert [r[1] for r in all_rows(app)[2:4]] == ["Not available"] * 2
     press(app, stick, 0)
     assert app.message[0] == "This Pi has no Bluetooth"
     app.bluetooth = "", 0
-    assert [r[1] for r in app.settings_rows()[2:4]] == ["Bluetooth", "None paired"]
+    assert [r[1] for r in all_rows(app)[2:4]] == ["Bluetooth", "None paired"]
 
 
 JOYCONS = {"left": "050000007e0500000620000001800000", "right": "050000007e0500000720000001800000"}
@@ -778,7 +790,7 @@ def test_no_controller_to_add(monkeypatch):
 
 def test_add_and_remove_in_settings(app, stick, monkeypatch):
     def choose(label):
-        [action] = [r[2] for r in app.settings_rows() if r[0] == label]
+        [action] = [r[2] for r in all_rows(app) if r[0] == label]
         action()
     new = FakeStick("brand new")
     monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: [stick, new])
@@ -811,6 +823,52 @@ def test_add_and_remove_in_settings(app, stick, monkeypatch):
     app.dialog[1][1][1]()
     finish_job(app)
     assert removed == ["/1"] and "removed" in app.message[0]
+
+
+def test_system_categories(app, stick):
+    app.tab = 0
+    press(app, stick, 12)       # left, to System
+    assert app_module.TABS[app.tab] == "System"
+    assert len(app.system_rows()) <= app_module.ROWS, "no scrolling to find Shut down"
+    press(app, stick, 11)
+    press(app, stick, 0)        # Controllers
+    assert app.system_rows()[0][:2] == ("< Back", "Controllers") and app.rows[2] == 1
+    press(app, stick, 1)        # B goes back to where it was
+    assert app.category is None and app.system_rows()[app.rows[2]][0] == "Controllers"
+    press(app, stick, 0)
+    press(app, stick, 10)
+    press(app, stick, 0)        # and so does < Back
+    assert app.category is None and app.rows[2] == 1
+    press(app, stick, 0)
+    press(app, stick, 13)       # another screen
+    press(app, stick, 12)
+    assert app.tab == 2 and app.category is None and app.rows[2] == 0
+
+
+def test_shut_down(app, stick, monkeypatch):
+    ran, works = [], []
+
+    def run(command, **kwargs):
+        ran.append(" ".join(command))
+        return SimpleNamespace(returncode=0 if command[0] in works else 1)
+    monkeypatch.setattr(system.subprocess, "run", run)
+    monkeypatch.setattr(app_module, "time", SimpleNamespace(monotonic=time.monotonic, sleep=lambda s: None))
+    open_row(app, stick, "Shut down")
+    assert not ran and "Turn off" in app.dialog[0], "asks first"
+    press(app, stick, 1)
+    assert not app.dialog and not ran
+
+    open_row(app, stick, "Shut down")
+    press(app, stick, 0)
+    finish_job(app)
+    assert ran == ["systemctl --no-ask-password poweroff", "sudo -n systemctl poweroff"] and "won't let" in app.message[0]
+    works.append("systemctl")
+    ran.clear()
+    open_row(app, stick, "Shut down")
+    press(app, stick, 11)
+    press(app, stick, 0)
+    finish_job(app)
+    assert ran == ["systemctl --no-ask-password reboot"]
 
 
 # --- sound -----------------------------------------------------------------
@@ -940,8 +998,7 @@ def test_pi_updates_ask_for_a_password(app, stick, monkeypatch):
     app.pi, app.tab = state, 2
 
     def choose(label):
-        app.rows[2] = [r[0] for r in app.settings_rows()].index(label)
-        press(app, stick, 0)
+        open_row(app, stick, label)
         finish_job(app)
 
     def key(name):
@@ -952,7 +1009,7 @@ def test_pi_updates_ask_for_a_password(app, stick, monkeypatch):
         press(app, stick, 0)
 
     choose("Automatic Pi updates")
-    assert app.typing == "" and len(app.settings_rows()) == 10
+    assert app.typing == "" and "Automatic Pi updates" in [r[0] for r in all_rows(app)]
     key("Done")
     finish_job(app)
     assert not state.on and "password" in app.message[0]

@@ -15,7 +15,7 @@ from .sdk.arcade_input import ACTIONS, EXTRAS, Controls, built_in, load_mappings
 W, H = 640, 360
 BG, PANEL, LINE = (18, 22, 40), (30, 36, 62), (58, 68, 108)
 TEXT, DIM, ACCENT, GOOD, BAD = (240, 240, 232), (160, 168, 196), (255, 200, 64), (120, 214, 130), (255, 130, 110)
-TABS = ("My Games", "Get Games", "Settings")
+TABS = ("My Games", "Get Games", "System")
 CHECK_EVERY = 6 * 60 * 60     # seconds between looks for a new Arcade Box
 CHECK_GAMES_EVERY = 60 * 60   # and for new versions of the games
 ROWS, ROW_H, LIST_TOP = 7, 34, 62
@@ -48,7 +48,7 @@ class Job:
     def _run(self, work):
         try:
             self.results.put((work(self._progress), ""))
-        except (github.GitHubError, bluetooth.BluetoothError, sound.SoundError) as e:
+        except (github.GitHubError, bluetooth.BluetoothError, sound.SoundError, system.PowerError) as e:
             self.results.put((None, str(e)))
         except Exception as e:  # Show it instead of waiting forever.
             self.results.put((None, f"Something went wrong: {e}"))
@@ -64,6 +64,7 @@ class App:
         self.restart = False
         self.tab = 0
         self.rows = [0, 0, 0]
+        self.category = None    # the part of System that's open
         self.message = ("", TEXT)
         self.job = None
         self.dialog = None      # (title, [(label, action), ...])
@@ -211,7 +212,7 @@ class App:
             if self.update_ready:
                 pygame.draw.rect(self.screen, ACCENT, (W - 126, 16, 112, 26), border_radius=8)
                 self.text("Update ready", W - 70, 23, 18, BG, center=True)
-            [self.draw_games, self.draw_remote, self.draw_settings][self.tab]()
+            [self.draw_games, self.draw_remote, self.draw_system][self.tab]()
         if self.dialog:
             self.draw_dialog()
         message, color = self.message
@@ -245,7 +246,7 @@ class App:
             return "Left/Right: switch screens   A: play   B: options   In a game, MENU: exit"
         if self.tab == 1:
             return "Left/Right: switch screens   A: install, update or play   B: check for updates"
-        return "Left/Right: switch screens   A: choose"
+        return "Left/Right: switch screens   A: choose" + ("   B: back" if self.category else "")
 
     def draw_list(self, rows, width):
         """rows: [(label, note, note color, label color)]. Scrolls to keep the choice in view."""
@@ -293,7 +294,7 @@ class App:
         if not self.remote:
             if self.sources():
                 return self.draw_empty(f"No games found for {', '.join(self.sources())[:40]}", "Press A to look on GitHub.")
-            return self.draw_empty("Whose games?", "Set your GitHub name in Settings.")
+            return self.draw_empty("Whose games?", "Set your GitHub name in System > Games.")
         self.draw_list([(g.name, *self.status(g)) for g in self.remote], 380)
         g = self.remote[self.rows[1]]
         self.draw_details(g.name, g.description, library.Path(g.cover) if g.cover else None,
@@ -311,24 +312,61 @@ class App:
             return "Install", ACCENT
         return ("Installed", GOOD) if self.versions[game.id] == game.version else ("Update", ACCENT)
 
-    def settings_rows(self):
-        rows = [
-            ("GitHub name", self.user or "not set", self.edit_name),
-            ("Other people's games", str(len(self.others) or "None"), self.choose_sources),
-            *self.bluetooth_rows(),
-            ("Controller setup", "", self.choose_setup),
-            *self.player_rows(),
-            *self.sound_rows(),
+    def system_rows(self):
+        """What the System screen lists now: the categories, or what's in one."""
+        if self.category:
+            return [("< Back", self.category, self.leave_category), *self.categories()[self.category][1]]
+        return [
+            *((name, f"{note}  >".strip(), lambda n=name: self.open_category(n))
+              for name, (note, _) in self.categories().items()),
             ("Start when the Pi turns on", "On" if system.autostart_on() else "Off", self.toggle_autostart),
-            ("Update and restart", "Ready" if self.update_ready else "", self.update_app),
+            ("Exit to desktop", "", self.close),
+            ("Shut down", "", self.choose_power),
         ]
+
+    def categories(self):
+        """{name: (note, rows)}"""
+        found = [o.name for o in self.sound[0] if o.chosen]
+        playing = sum(p.connected for p in self.controls.players)
+        updates = [("Update and restart", "Ready" if self.update_ready else "", self.update_app)]
         if self.pi:
-            rows.append(("Automatic Pi updates", "On" if self.pi.on else "Off", self.toggle_pi_updates))
+            updates.append(("Automatic Pi updates", "On" if self.pi.on else "Off", self.toggle_pi_updates))
             if self.pi.on:
-                rows.append(("Restart if an update needs it", "4 AM" if self.pi.restart else "Never",
-                             self.toggle_pi_restart))
-                rows.append(("Pi updates last ran", self.pi.last or "Not yet", self.about_pi_updates))
-        return rows + [("Exit to desktop", "", self.close)]
+                updates.append(("Restart if an update needs it", "4 AM" if self.pi.restart else "Never",
+                                self.toggle_pi_restart))
+                updates.append(("Pi updates last ran", self.pi.last or "Not yet", self.about_pi_updates))
+        return {
+            "Games": (self.user, [
+                ("GitHub name", self.user or "not set", self.edit_name),
+                ("Other people's games", str(len(self.others) or "None"), self.choose_sources)]),
+            "Controllers": (f"{playing or 'None'} connected", [
+                *self.bluetooth_rows(), ("Controller setup", "", self.choose_setup), *self.player_rows()]),
+            "Sound": (found[0] if found else "", self.sound_rows()),
+            "Updates": ("Ready" if self.update_ready else "", updates),
+        }
+
+    def open_category(self, name):
+        self.category, self.rows[2] = name, 1
+        self.say("")
+
+    def leave_category(self):
+        if self.category:
+            self.rows[2] = list(self.categories()).index(self.category)
+        self.category = None
+        self.say("")
+
+    def choose_power(self):
+        def go(restart):
+            text = "Restarting the Pi..." if restart else "Turning off. Unplug the Pi when its green light stops blinking."
+
+            def work(progress):
+                progress(text)
+                system.power_off(restart)
+                time.sleep(90)      # Bigfoot walks until the lights go out
+            self.start_job(work, lambda _: self.say("The Pi is still on. Something may be holding it up.", BAD))
+
+        self.open_dialog("Turn off the Pi?", [
+            ("Shut down", lambda: go(False)), ("Restart", lambda: go(True)), ("Cancel", lambda: None)])
 
     def bluetooth_rows(self):
         """Greyed out when they can't work. A then says why."""
@@ -403,9 +441,9 @@ class App:
         one, two = self.controls.players[:2]
         self.say(f"Player 1: {one.stick.get_name()}.  Player 2: {two.stick.get_name()}.", GOOD)
 
-    def draw_settings(self):
+    def draw_system(self):
         self.draw_list([(label, note, *(shade * 2 or (ACCENT, TEXT)))
-                        for label, note, _, *shade in self.settings_rows()], 616)
+                        for label, note, _, *shade in self.system_rows()], 616)
 
     def draw_dialog(self):
         title, options = self.dialog
@@ -445,7 +483,7 @@ class App:
     def refresh(self):
         sources = self.sources()
         if not sources:
-            return self.say("Set your GitHub name in Settings first.", BAD)
+            return self.say("Set your GitHub name in System > Games first.", BAD)
         self.look_at = time.monotonic() + CHECK_GAMES_EVERY
 
         def done(problem):
@@ -673,7 +711,7 @@ class App:
             time.sleep(3)
 
     def check_bluetooth(self):
-        """Keep the Settings up to date with what Bluetooth can do."""
+        """Keep System up to date with what Bluetooth can do."""
         if self.tab != 2 or time.monotonic() < self.bluetooth_at:
             return
         self.bluetooth_at = time.monotonic() + 3
@@ -910,12 +948,15 @@ class App:
                 options[self.dialog_row][1]()
             return
         if x:
+            if self.tab == 2:
+                self.leave_category()
+                self.rows[2] = 0
             self.tab = (self.tab + x) % len(TABS)
             if self.tab == 2:
                 self.pi = system.pi_updates()
             self.say("")
             return
-        rows = [self.games, self.remote, self.settings_rows()][self.tab]
+        rows = [self.games, self.remote, self.system_rows()][self.tab]
         row = max(0, min(self.rows[self.tab] + y, len(rows) - 1))
         self.rows[self.tab] = row
         if self.tab == 0 and rows and (a or b):
@@ -927,6 +968,8 @@ class App:
                 self.choose_remote(rows[row])
         elif self.tab == 2 and a:
             rows[row][2]()
+        elif self.tab == 2 and b:
+            self.leave_category()
 
     def choose_remote(self, game):
         if game.type not in PLATFORMS:

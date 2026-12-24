@@ -79,4 +79,4 @@ lines. `problem(node, "what")` refuses something by name. Rules that keep conver
 The Pi updates itself from `main` of `alex4acre/arcade-box`, so a push there
 reaches the user's living room. Run all tests, then ask before pushing, unless the user has
 said not to. Publish Arcade Box **before** the game that needs it, and tell the
-user: **Settings > Update and restart** first, then **Get Games**.
+user: **System > Updates > Update and restart** first, then **Get Games**.

@@ -103,7 +103,7 @@ work per frame. More than about 3 ms here is a warning.
 - Don't commit someone else's art, music or characters unless their license allows it.
 - Then the user opens **Get Games** and presses B to look again right away
   (otherwise it looks once an hour). A changed game shows **Update**.
-- If the game needs a new Arcade Box, the user has to do **Settings > Update and
+- If the game needs a new Arcade Box, the user has to do **System > Updates > Update and
   restart** first. Tell them.
 
 ## When a game doesn't show up or work
