@@ -75,6 +75,8 @@ class App:
         self.covers = {}
         self.update_ready = False
         self.check_at = 0
+        self.bluetooth = "", 1  # what bluetooth.status() last said
+        self.bluetooth_at = 0
         self.looking = None     # a quiet look for new versions of the games
         self.look_at = time.monotonic() + CHECK_GAMES_EVERY
         settings = read_json(self.settings_file(), {})
@@ -188,15 +190,15 @@ class App:
         return "Left/Right: switch screens   A: choose"
 
     def draw_list(self, rows, width):
-        """rows: [(label, note, note color)]. Scrolls to keep the choice in view."""
+        """rows: [(label, note, note color, label color)]. Scrolls to keep the choice in view."""
         row = self.rows[self.tab]
         top = max(0, min(row - ROWS // 2, len(rows) - ROWS))
-        for i, (label, note, color) in enumerate(rows[top:top + ROWS], top):
+        for i, (label, note, color, *shade) in enumerate(rows[top:top + ROWS], top):
             y = LIST_TOP + (i - top) * ROW_H
             if i == row:
                 pygame.draw.rect(self.screen, LINE, (12, y, width, ROW_H - 4), border_radius=6)
             note_width = self.fonts[18].size(note)[0] if note else 0
-            self.text(label, 22, y + 6, 26, TEXT, width - note_width - 34)
+            self.text(label, 22, y + 6, 26, shade[0] if shade else TEXT, width - note_width - 34)
             if note:
                 self.text(note, 12 + width - note_width - 8, y + 9, 18, color)
         if top:
@@ -253,8 +255,7 @@ class App:
     def settings_rows(self):
         rows = [
             ("GitHub name", self.user or "not set", self.edit_name),
-            ("Add a controller", "Bluetooth", self.add_controller),
-            ("Remove a controller", "", self.remove_controller),
+            *self.bluetooth_rows(),
             ("Controller setup", "", self.setup_controller),
             *self.player_rows(),
             ("Start when the Pi turns on", "On" if system.autostart_on() else "Off", self.toggle_autostart),
@@ -267,6 +268,19 @@ class App:
                              self.toggle_pi_restart))
                 rows.append(("Pi updates last ran", self.pi.last or "Not yet", self.about_pi_updates))
         return rows + [("Exit to desktop", "", self.close)]
+
+    def bluetooth_rows(self):
+        """Greyed out when they can't work. A then says why."""
+        problem, paired = self.bluetooth
+        add = ("Add a controller", "Bluetooth", self.add_controller)
+        remove = ("Remove a controller", "", self.remove_controller)
+        if problem:
+            add = ("Add a controller", "Not available", lambda: self.say(problem), DIM)
+        if problem or not paired:
+            why = problem or "There are no paired Bluetooth controllers."
+            remove = ("Remove a controller", "Not available" if problem else "None paired",
+                      lambda: self.say(why), DIM)
+        return [add, remove]
 
     def player_rows(self):
         """Who is player 1, once there are two controllers."""
@@ -288,7 +302,8 @@ class App:
         self.say(f"Player 1: {one.stick.get_name()}.  Player 2: {two.stick.get_name()}.", GOOD)
 
     def draw_settings(self):
-        self.draw_list([(label, note, ACCENT) for label, note, _ in self.settings_rows()], 616)
+        self.draw_list([(label, note, *(shade * 2 or (ACCENT, TEXT)))
+                        for label, note, _, *shade in self.settings_rows()], 616)
 
     def draw_dialog(self):
         title, options = self.dialog
@@ -455,6 +470,16 @@ class App:
 
         def look():
             self.update_ready = system.update_ready()
+        threading.Thread(target=look, daemon=True).start()
+
+    def check_bluetooth(self):
+        """Keep the Settings up to date with what Bluetooth can do."""
+        if self.tab != 2 or time.monotonic() < self.bluetooth_at:
+            return
+        self.bluetooth_at = time.monotonic() + 3
+
+        def look():
+            self.bluetooth = bluetooth.status()
         threading.Thread(target=look, daemon=True).start()
 
     def check_for_games(self):
@@ -755,6 +780,7 @@ class App:
         while self.running:
             if not self.job:
                 self.check_for_update()
+                self.check_bluetooth()
                 self.check_for_games()
             self.frame()
         pygame.quit()

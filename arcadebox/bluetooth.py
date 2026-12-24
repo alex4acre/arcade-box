@@ -3,7 +3,7 @@
 bluetoothctl does the searching and agrees to the pairing. Everything else goes
 through busctl, because its answers are easy to read reliably.
 """
-import json
+import re
 import shutil
 import subprocess
 import time
@@ -18,7 +18,7 @@ class BluetoothError(Exception):
 
 def _busctl(*args, timeout=10):
     try:
-        done = subprocess.run(["busctl", "--system", "--json=short", *args], capture_output=True, text=True,
+        done = subprocess.run(["busctl", "--system", *args], capture_output=True, text=True,
                               timeout=timeout)
     except subprocess.TimeoutExpired:
         return False, "it took too long"
@@ -27,15 +27,74 @@ def _busctl(*args, timeout=10):
     return done.returncode == 0, (done.stdout if done.returncode == 0 else done.stderr).strip()
 
 
+def _unquote(word):
+    """busctl writes strings the way C does, with \" and \303\251."""
+    if not word.startswith('"'):
+        return word
+    return word[1:-1].encode("latin-1", "replace").decode("unicode_escape").encode("latin-1", "replace").decode(
+        "utf-8", "replace") if word.isascii() else word[1:-1]
+
+
+def _end(kind, i):
+    """Where the single type starting at kind[i] ends."""
+    if kind[i] == "a":
+        return _end(kind, i + 1)
+    if kind[i] in "({":
+        i += 1
+        while kind[i] not in ")}":
+            i = _end(kind, i)
+    return i + 1
+
+
+def _value(kind, words):
+    """Read one value of this D-Bus type from busctl's words."""
+    if kind == "v":
+        return _value(next(words), words)
+    if kind.startswith("a{"):
+        split = _end(kind, 2)
+        return {_value(kind[2:split], words): _value(kind[split:-1], words) for _ in range(int(next(words)))}
+    if kind[0] == "a":
+        return [_value(kind[1:], words) for _ in range(int(next(words)))]
+    if kind[0] == "(":
+        values, i = [], 1
+        while kind[i] != ")":
+            end = _end(kind, i)
+            values.append(_value(kind[i:end], words))
+            i = end
+        return tuple(values)
+    word = next(words)
+    if kind == "b":
+        return word == "true"
+    if kind == "d":
+        return float(word)
+    return int(word) if kind in "ynqiuxt" else _unquote(word)
+
+
+def _parse(text):
+    words = iter(re.findall(r'"(?:[^"\\]|\\.)*"|[^\s"]+', text))
+    return _value(next(words), words)
+
+
 def _objects():
     """Everything Bluetooth knows about: {path: {interface: {property: value}}}."""
+    # Not busctl's JSON: it can't write the maker's data that many devices
+    # send, and then it prints nothing at all.
     ok, text = _busctl("call", "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
     if not ok:
         if "denied" in text.lower():
             raise BluetoothError("Arcade Box isn't allowed to use Bluetooth on this Pi.")
-        raise BluetoothError("Bluetooth isn't running on this Pi.")
-    return {path: {name: {k: v["data"] for k, v in values.items()} for name, values in found.items()}
-            for path, found in json.loads(text)["data"][0].items()}
+        if any(t in text.lower() for t in ("not provided", "unknown", "not found", "no such")):
+            raise BluetoothError("Bluetooth isn't running on this Pi.")
+        raise BluetoothError(f"Bluetooth didn't answer: {text[:60] or 'no reason given'}")
+    try:
+        return _parse(text)
+    except (StopIteration, RuntimeError, ValueError, IndexError):
+        raise BluetoothError("Arcade Box couldn't understand this Pi's Bluetooth.")
+
+
+def _check_installed():
+    if not shutil.which("bluetoothctl") or not shutil.which("busctl"):
+        raise BluetoothError("Bluetooth isn't installed. In a terminal: sudo apt install bluez")
 
 
 def _adapter():
@@ -107,8 +166,7 @@ def _connect(path, stop, tries=4):
 def add_controller(progress, stop, seconds=SEARCH_SECONDS):
     """Find a controller in pairing mode and connect it. Returns its name, or
     "" if stop (an Event) was set first."""
-    if not shutil.which("bluetoothctl") or not shutil.which("busctl"):
-        raise BluetoothError("Bluetooth isn't installed. In a terminal: sudo apt install bluez")
+    _check_installed()
     progress("Turning on Bluetooth...")
     if shutil.which("rfkill"):
         subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True, timeout=10)
@@ -171,6 +229,16 @@ def paired_controllers():
     # Tell two of the same kind apart by the end of their address.
     return [(path, _name(d) + (f" {d.get('Address', path)[-5:]}" if names.count(_name(d)) > 1 else ""),
              bool(d.get("Connected"))) for path, d in found]
+
+
+def status():
+    """(why Bluetooth can't be used or "", how many controllers are paired)"""
+    try:
+        _check_installed()
+        _adapter()
+        return "", len(paired_controllers())
+    except BluetoothError as e:
+        return str(e), 0
 
 
 def remove_controller(path):

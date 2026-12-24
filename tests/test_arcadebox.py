@@ -249,6 +249,7 @@ def test_two_players_on_a_keyboard(monkeypatch):
 def app(monkeypatch, stick):
     monkeypatch.setattr(system, "guess_github_user", lambda: "me")
     monkeypatch.setattr(system, "pi_updates", lambda: None)
+    monkeypatch.setattr(bluetooth, "status", lambda: ("", 1))
     FakeGitHub(monkeypatch)
     controls_file().parent.mkdir(exist_ok=True)
     controls_file().write_text(json.dumps({"joycon": {
@@ -523,6 +524,38 @@ def test_add_a_controller(monkeypatch, before, calls):
     fake = FakeBluetooth(monkeypatch, **before)
     assert bluetooth.add_controller(lambda text: None, threading.Event(), seconds=9) == "Joy-Con (R)"
     assert fake.calls == calls
+
+
+def test_reads_what_real_devices_send(monkeypatch):
+    # The maker's data (a{qv}) is what busctl's JSON can't write.
+    text = ('a{oa{sa{sv}}} 2 "/org/bluez/hci0" 1 "org.bluez.Adapter1" 2 "Powered" b true "Class" u 0 '
+            '"/org/bluez/hci0/dev_1" 1 "org.bluez.Device1" 8 "Name" s "Joy-Con (R)" '
+            r'"Alias" s "Ren\303\251e\'s \"pad\"" "Class" u 9480 "Paired" b true "RSSI" n -40 '
+            '"UUIDs" as 2 "a" "b" "ManufacturerData" a{qv} 1 1406 ay 3 1 0 3 "Sets" a{o(yb)} 1 "/x" 1 false')
+    monkeypatch.setattr(bluetooth, "_busctl", lambda *a, **k: (True, text))
+    monkeypatch.setattr(bluetooth.shutil, "which", lambda name: name)
+    device = bluetooth._device("/org/bluez/hci0/dev_1")
+    assert device["ManufacturerData"] == {1406: [1, 0, 3]} and device["RSSI"] == -40
+    assert device["UUIDs"] == ["a", "b"] and device["Sets"] == {"/x": (1, False)}
+    assert bluetooth.paired_controllers() == [("/org/bluez/hci0/dev_1", 'Ren\u00e9e\'s "pad"', False)]
+    assert bluetooth.status() == ("", 1)
+    monkeypatch.setattr(bluetooth, "_busctl", lambda *a, **k: (True, ""))
+    assert "couldn't understand" in bluetooth.status()[0]
+
+
+def test_greyed_out_without_bluetooth(app, stick, monkeypatch):
+    monkeypatch.setattr(bluetooth, "add_controller", lambda *a: pytest.fail("tried anyway"))
+    monkeypatch.setattr(bluetooth, "status", lambda: ("This Pi has no Bluetooth", 0))
+    app.tab, app.rows[2] = 2, 1
+    deadline = time.monotonic() + 5
+    while not app.bluetooth[0] and time.monotonic() < deadline:
+        app.check_bluetooth()
+        app.frame()
+    assert [r[1] for r in app.settings_rows()[1:3]] == ["Not available"] * 2
+    press(app, stick, 0)
+    assert app.message[0] == "This Pi has no Bluetooth"
+    app.bluetooth = "", 0
+    assert [r[1] for r in app.settings_rows()[1:3]] == ["Bluetooth", "None paired"]
 
 
 def test_no_controller_to_add(monkeypatch):
