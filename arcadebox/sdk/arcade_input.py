@@ -72,6 +72,19 @@ DEFAULT_MAPPING = {
     "b": ["button", 1],
 }
 
+# A Joy-Con reports itself as if it were upright. These are for holding it
+# sideways, SL and SR on top, with A and B where the Switch puts them.
+JOYCON_LEFT = {
+    "up": ["axis", 0, 1], "down": ["axis", 0, -1], "left": ["axis", 1, -1], "right": ["axis", 1, 1],
+    "a": ["button", 8], "b": ["button", 9], "x": ["button", 10], "y": ["button", 7],
+    "l": ["button", 2], "r": ["button", 4], "menu": ["button", 5],      # menu is -
+}
+JOYCON_RIGHT = {
+    "up": ["axis", 0, -1], "down": ["axis", 0, 1], "left": ["axis", 1, 1], "right": ["axis", 1, -1],
+    "a": ["button", 2], "b": ["button", 1], "x": ["button", 3], "y": ["button", 0],
+    "l": ["button", 4], "r": ["button", 6], "menu": ["button", 8],      # menu is +
+}
+
 STICK_THRESHOLD = 0.5
 
 
@@ -96,6 +109,16 @@ def open_sticks():
         if "imu" not in name.split() and "motion sensor" not in name:
             sticks.append(stick)
     return sticks
+
+
+def built_in(stick):
+    """The buttons of a controller Arcade Box knows already, or None."""
+    guid = stick.get_guid()
+    # Maker 057e is Nintendo. An h near the end means SDL reads it by itself,
+    # which numbers the buttons differently, and so would another count.
+    if guid[8:12] == "7e05" and guid[28:30] != "68" and stick.get_numbuttons() == 11:
+        return {"0620": JOYCON_LEFT, "0720": JOYCON_RIGHT}.get(guid[16:20])
+    return None
 
 
 def input_active(stick, source):
@@ -182,7 +205,7 @@ class Controls(Buttons):
             player.stick = here.pop(_identity(player.stick), None) if player.stick else None
         # Player 1's choice goes first, then controllers that have been set up.
         chosen = self.mappings.get("player1")
-        new = sorted(here.values(), key=lambda s: (s.get_guid() != chosen, s.get_guid() not in self.mappings))
+        new = sorted(here.values(), key=lambda s: (s.get_guid() != chosen, not self.knows(s)))
         for stick in new:
             free = [i for i, p in enumerate(self.players) if not p.stick]
             if not free:
@@ -199,7 +222,11 @@ class Controls(Buttons):
         self._first = True
 
     def mapping_for(self, stick):
-        return self.mappings.get(stick.get_guid(), DEFAULT_MAPPING)
+        return self.mappings.get(stick.get_guid()) or built_in(stick) or DEFAULT_MAPPING
+
+    def knows(self, stick):
+        """Is it ready to use, without Controller setup?"""
+        return stick.get_guid() in self.mappings or built_in(stick) is not None
 
     def update(self, events, keyboard=True):
         tapped, tapped_2 = set(), set()

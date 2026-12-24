@@ -486,6 +486,7 @@ class FakeBluetooth:
         self.joycon = {"Name": "Joy-Con (R)", "Class": 0x2508, "RSSI": -40, **joycon}
         monkeypatch.setattr(bluetooth, "_busctl", self.busctl)
         monkeypatch.setattr(bluetooth, "_objects", self.objects)
+        monkeypatch.setattr(bluetooth, "INPUT_DEVICES", "/nowhere")
         monkeypatch.setattr(bluetooth.shutil, "which", lambda name: None if name == "rfkill" else name)
         monkeypatch.setattr(bluetooth, "_Search", lambda: self)
 
@@ -517,8 +518,8 @@ class FakeBluetooth:
 
 
 @pytest.mark.parametrize("before, calls", [
-    ({}, ["Powered", "Pair", "Trusted", "Connect", "closed"]),
-    ({"Paired": True}, ["Powered", "Connect", "RemoveDevice", "Pair", "Trusted", "Connect", "closed"]),
+    ({}, ["Powered", "Trusted", "Pair", "Connect", "closed"]),
+    ({"Paired": True}, ["Powered", "Connect", "RemoveDevice", "Trusted", "Pair", "Connect", "closed"]),
 ])
 def test_add_a_controller(monkeypatch, before, calls):
     fake = FakeBluetooth(monkeypatch, **before)
@@ -556,6 +557,67 @@ def test_greyed_out_without_bluetooth(app, stick, monkeypatch):
     assert app.message[0] == "This Pi has no Bluetooth"
     app.bluetooth = "", 0
     assert [r[1] for r in app.settings_rows()[1:3]] == ["Bluetooth", "None paired"]
+
+
+JOYCONS = {"left": "050000007e0500000620000001800000", "right": "050000007e0500000720000001800000"}
+
+
+def joycon(side):
+    stick = FakeStick(JOYCONS[side])
+    stick.buttons, stick.axes = [0] * 11, [0.0, 0.0]
+    return stick
+
+
+# Where the stick really goes when it's pushed on a sideways Joy-Con: the left
+# one is turned a quarter to the left, the right one a quarter to the right.
+@pytest.mark.parametrize("side, pushes, a, b", [
+    ("left", {"up": (1, 0), "down": (-1, 0), "left": (0, -1), "right": (0, 1)}, 8, 9),
+    ("right", {"up": (-1, 0), "down": (1, 0), "left": (0, 1), "right": (0, -1)}, 2, 1),
+])
+def test_joycons_are_sideways(monkeypatch, side, pushes, a, b):
+    pygame.display.init()
+    pygame.display.set_mode((10, 10))
+    stick = joycon(side)
+    monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: [stick])
+    controls = Controls()
+    for name, axes in pushes.items():
+        stick.axes = list(axes)
+        controls.update([])
+        assert controls._held == {name}
+    stick.axes = [0, 0]
+    for button, name in ((a, "a"), (b, "b")):
+        stick.buttons = [int(i == button) for i in range(11)]
+        controls.update([])
+        assert controls._held == {name}
+    assert controls.knows(stick) and controls.has("x") and controls.has("r")
+
+
+def test_back_to_the_standard_joycon(app, monkeypatch):
+    stick = joycon("left")
+    monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: [stick])
+    mappings = json.loads(controls_file().read_text())
+    controls_file().write_text(json.dumps({**mappings, JOYCONS["left"]: {"a": ["button", 0]}, "player1": "me"}))
+    app.controls.reload()
+    app.choose_setup()
+    label, action = app.dialog[1][0]
+    assert label.startswith("Standard")
+    action()
+    assert json.loads(controls_file().read_text()) == {**mappings, "player1": "me"}
+    assert app.controls.mapping_for(stick)["a"] == ["button", 8]
+    setups = []
+    app.setup_controller = lambda: setups.append(1)
+    app.choose_setup()
+    assert setups, "nothing to put back, so straight to setup"
+
+
+def test_connected_means_it_has_buttons(monkeypatch, tmp_path):
+    inputs = tmp_path / "devices"
+    inputs.write_text("")
+    monkeypatch.setattr(bluetooth, "INPUT_DEVICES", str(inputs))
+    device = {"Connected": True, "Address": "AA:BB:CC:00:11:22"}
+    assert not bluetooth._works(device)
+    inputs.write_text("U: Uniq=aa:bb:cc:00:11:22")
+    assert bluetooth._works(device) and not bluetooth._works({**device, "Connected": False})
 
 
 def test_no_controller_to_add(monkeypatch):

@@ -9,7 +9,7 @@ from . import bluetooth, github, library, system
 from .paths import controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
-from .sdk.arcade_input import ACTIONS, EXTRAS, Controls, load_mappings
+from .sdk.arcade_input import ACTIONS, EXTRAS, Controls, built_in, load_mappings
 
 W, H = 640, 360
 BG, PANEL, LINE = (18, 22, 40), (30, 36, 62), (58, 68, 108)
@@ -256,7 +256,7 @@ class App:
         rows = [
             ("GitHub name", self.user or "not set", self.edit_name),
             *self.bluetooth_rows(),
-            ("Controller setup", "", self.setup_controller),
+            ("Controller setup", "", self.choose_setup),
             *self.player_rows(),
             ("Start when the Pi turns on", "On" if system.autostart_on() else "Off", self.toggle_autostart),
             ("Update and restart", "Ready" if self.update_ready else "", self.update_app),
@@ -520,6 +520,11 @@ class App:
             self.draw_adding("Stopping..." if stop.is_set() else job.text)
             self.clock.tick(30)
         name, error = job.results.get()
+        # The Pi's own Bluetooth menu announces every pairing in a box that only
+        # a mouse or keyboard can close. A new window goes in front of it.
+        if self.running:
+            pygame.display.quit()
+            self.open_screen()
         self.controls.wait_for_release()
         if error or not name:
             return self.say(error or "Stopped looking for a controller.", BAD if error else TEXT)
@@ -530,7 +535,7 @@ class App:
             if self.controls.quit:
                 self.running = False
             new = [s for s in self.controls.sticks if s.get_instance_id() not in before]
-            if new and new[0].get_guid() in self.controls.mappings:
+            if new and self.controls.knows(new[0]):
                 return self.say(f"{name} is connected and ready to play.", GOOD)
             if new:
                 return self.setup_controller(new[0])
@@ -572,6 +577,22 @@ class App:
         self.text(status, W // 2, 262, 26, ACCENT, 600, center=True)
         self.text("B: stop", W // 2, 326, 18, DIM, center=True)
         pygame.display.flip()
+
+    def choose_setup(self):
+        """Offer the way back to the built-in buttons, if there is one."""
+        changed = [s.get_guid() for s in self.controls.sticks if built_in(s) and s.get_guid() in self.controls.mappings]
+        if not changed:
+            return self.setup_controller()
+
+        def standard():
+            mappings = {k: v for k, v in load_mappings(controls_file()).items() if k not in changed}
+            write_json(controls_file(), mappings)
+            self.end_setup([], "Joy-Cons are back to the standard sideways buttons.", GOOD)
+
+        self.open_dialog("Controller setup", [
+            ("Standard Joy-Con, sideways", standard),
+            ("Choose every button", self.setup_controller),
+            ("Cancel", lambda: None)])
 
     def setup_controller(self, stick=None):
         """Ask for each control in turn, and remember the answers."""
@@ -655,7 +676,7 @@ class App:
         """An unknown controller that someone is pressing a button on."""
         for stick in self.controls.sticks:
             guid = stick.get_guid()
-            if guid not in self.controls.mappings and guid not in self.skipped:
+            if not self.controls.knows(stick) and guid not in self.skipped:
                 if any(stick.get_button(i) for i in range(stick.get_numbuttons())):
                     return stick
         return None

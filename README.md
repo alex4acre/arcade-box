@@ -29,9 +29,12 @@ button between SL and SR. Add two Joy-Cons one at a time. For the very first
 controller, use a keyboard to get there. After that, pressing a button on a
 paired controller reconnects it. **Settings > Remove a controller** unpairs one.
 
-The first time you press a button on a new controller, Arcade Box asks you to
-press each control once. Hold the controller the way you'll play. You can redo
-this in **Settings > Controller setup**.
+Joy-Cons work straight away, held sideways with SL and SR on top. A and B are
+the right and bottom buttons, X and Y the top and left ones, and the menu button
+is **-** or **+**. The first time you press a button on any other controller,
+Arcade Box asks you to press each control once. Hold the controller the way you'll play. You can redo
+this in **Settings > Controller setup**, which also puts a Joy-Con back to
+the standard buttons.
 
 **Settings > Automatic Pi updates** keeps the operating system up to date. The
 Pi installs updates by itself about once a day, with Debian's
@@ -53,8 +56,7 @@ in the middle of an update.
 
 ### Two players
 
-Add both Joy-Cons, one at a time, and Arcade Box asks each for its controls. A left and a right one are set up separately. **Settings > Player 1**
-shows who is player 1, and swaps them. In menus and games for one player, every
+Add both Joy-Cons, one at a time. **Settings > Player 1** shows who is player 1, and swaps them. In menus and games for one player, every
 controller works.
 
 Controller setup also asks for X, Y and the shoulder buttons (SL and SR on a

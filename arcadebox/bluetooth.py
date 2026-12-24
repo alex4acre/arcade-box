@@ -9,6 +9,7 @@ import subprocess
 import time
 
 SEARCH_SECONDS = 60
+INPUT_DEVICES = "/proc/bus/input/devices"
 NAMES = ("joy-con", "joycon", "controller", "gamepad", "joystick", "8bitdo")
 
 
@@ -117,7 +118,8 @@ def is_controller(device):
 
 
 def _name(device):
-    return device.get("Alias") or device.get("Name") or "Controller"
+    # Without a name yet, Alias is only the address.
+    return device.get("Alias") or device["Name"] if device.get("Name") else "Controller"
 
 
 class _Search:
@@ -137,7 +139,7 @@ class _Search:
 
     def start(self):
         """Ask again now and then: at first it may not be ready to listen."""
-        if time.monotonic() - self.asked > 2:
+        if time.monotonic() - self.asked > 1:
             self.asked = time.monotonic()
             self.send("default-agent", "scan on")
 
@@ -154,13 +156,41 @@ class _Search:
             self.process.wait()
 
 
-def _connect(path, stop, tries=4):
-    for i in range(tries):
-        if _device(path).get("Connected") or stop.is_set():
+def _works(device):
+    """Can the Pi read its buttons? "Connected" alone is also true for a moment
+    after pairing, before there's anything to play with."""
+    if not device.get("Connected"):
+        return False
+    try:
+        with open(INPUT_DEVICES, encoding="utf-8", errors="replace") as f:
+            return device.get("Address", "?").lower() in f.read().lower()
+    except OSError:
+        return True
+
+
+def _connect(path, stop, tries=3):
+    """Returns "" once it works, or what Bluetooth said."""
+    error = ""
+    for _ in range(tries):
+        if not _works(_device(path)):
+            ok, said = _busctl("call", "org.bluez", path, "org.bluez.Device1", "Connect", timeout=20)
+            error = error if ok else said
+        until = time.monotonic() + 4
+        while time.monotonic() < until and not stop.is_set():
+            device = _device(path)
+            if _works(device):
+                return ""
+            if error and not device.get("Connected"):
+                break
+            stop.wait(0.3)
+        if stop.wait(0.5):
             break
-        _busctl("call", "org.bluez", path, "org.bluez.Device1", "Connect", timeout=20)
-        stop.wait(1)
-    return bool(_device(path).get("Connected"))
+    return error or "no buttons found"
+
+
+def _reason(text):
+    """busctl's "Call failed: br-connection-page-timeout", without the start."""
+    return text.strip().splitlines()[-1].split("failed: ")[-1][:40] if text.strip() else "no reason given"
 
 
 def add_controller(progress, stop, seconds=SEARCH_SECONDS):
@@ -191,28 +221,33 @@ def add_controller(progress, stop, seconds=SEARCH_SECONDS):
             for path, interfaces in found.items():
                 device = interfaces.get("org.bluez.Device1", {})
                 # RSSI, the signal strength, is only there while it can be heard.
-                if "RSSI" not in device or device.get("Connected") or not is_controller(device):
+                if "RSSI" not in device or not is_controller(device) or _works(device):
                     continue
                 name = _name(device)
                 progress(f"Found {name}. Connecting...")
-                search.send("scan off")     # connecting works better without it
+                # Connecting works better without the search. And this answers the
+                # Pi's questions about the pairing, instead of the desktop.
+                search.send("scan off", "default-agent")
                 search.asked = 0
                 stop.wait(0.5)
                 if device.get("Paired"):
-                    if _connect(path, stop, tries=1):
+                    if not _connect(path, stop, tries=1):
                         return name
                     # It has been paired with something else since, so start over.
                     _busctl("call", "org.bluez", adapter, "org.bluez.Adapter1", "RemoveDevice", "o", path)
                     break
-                ok, error = _busctl("call", "org.bluez", path, "org.bluez.Device1", "Pair", timeout=30)
-                if not ok and "already" not in error.lower() and not _device(path).get("Paired"):
-                    failed[path] = f"{name} didn't pair. Hold its button until the lights run, and try again."
-                    break
                 # Trusted controllers reconnect by themselves when a button is pressed.
                 _busctl("set-property", "org.bluez", path, "org.bluez.Device1", "Trusted", "b", "true")
-                if _connect(path, stop):
-                    return name
-                failed[path] = f"{name} paired but didn't connect. Press a button on it."
+                ok, error = _busctl("call", "org.bluez", path, "org.bluez.Device1", "Pair", timeout=30)
+                if not ok and "already" not in error.lower() and not _device(path).get("Paired"):
+                    failed[path] = f"{name} didn't pair ({_reason(error)}). Hold its button and try again."
+                    break
+                error = _connect(path, stop)
+                if not error:
+                    return _name(_device(path))
+                failed[path] = f"{name} didn't connect ({_reason(error)}). Hold its button and try again."
+                if not stop.is_set():       # a half-made pairing only gets in the way
+                    _busctl("call", "org.bluez", adapter, "org.bluez.Adapter1", "RemoveDevice", "o", path)
                 break
             stop.wait(0.7)
         return ""
