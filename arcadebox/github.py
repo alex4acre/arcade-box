@@ -33,6 +33,10 @@ class GitHubError(Exception):
     """A problem worded so it can go straight on the screen."""
 
 
+class NotFound(GitHubError):
+    pass
+
+
 class EmptyRepository(GitHubError):
     """Made, but without any files so far."""
 
@@ -77,7 +81,7 @@ def open_url(url):
         if e.code == 429 or (e.code == 403 and e.headers.get("X-RateLimit-Remaining") == "0"):
             raise GitHubError("GitHub needs a break. Try again in an hour.")
         if e.code == 404:
-            raise GitHubError("GitHub couldn't find that. Is the name right?")
+            raise NotFound("GitHub couldn't find that. Is the name right?")
         if e.code == 409:
             raise EmptyRepository("There's nothing in this repository yet.")
         raise GitHubError(f"GitHub had a problem (error {e.code}).")
@@ -117,6 +121,14 @@ def list_repos(user):
 
 def raw_url(repo, branch, path):
     return f"{RAW}/{repo}/{quote(branch)}/{quote(path)}"
+
+
+def fetch_file(game, path):
+    """One file of a game, without downloading the rest."""
+    try:
+        return fetch(raw_url(game.repo, game.branch, f"{game.folder}/{path}".lstrip("/")), limit=4 * 1024 * 1024)
+    except NotFound:
+        raise FileNotFoundError(path)
 
 
 def game_folders(tree):

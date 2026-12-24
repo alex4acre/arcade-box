@@ -101,8 +101,12 @@ work per frame. More than about 3 ms here is a warning.
   (`games/my-game/pxt.json`). A repository can hold several games, but a game can't be
   inside another game's folder.
 - Don't commit someone else's art, music or characters unless their license allows it.
-- Then the user opens **Get Games** and presses B to look again right away
-  (otherwise it looks once an hour). A changed game shows **Update**.
+- Then the user presses B on the games screen to look again right away
+  (otherwise it looks once an hour). A changed game shows **Update available**; A gives the choice.
+- Give the game a picture for the games screen: `icon.png` next to `pxt.json` or `game.json`,
+  either a sprite of its hero (up to 64x64, see-through background) or a 4:3 screenshot. Without
+  one, Arcade Box picks the best sprite in a MakeCode game's code. A game drawn only with
+  rectangles has none, so it shows its initials until it's been played.
 - If the game needs a new Arcade Box, the user has to do **System > Updates > Update and
   restart** first. Tell them.
 
@@ -110,7 +114,7 @@ work per frame. More than about 3 ms here is a warning.
 
 | What they see | Look at |
 |---|---|
-| Not in Get Games | Public? Default branch? `game.json` or `pxt.json` valid, and not too deep? For MakeCode: `main.ts` in `files`, and `arcade` as the target? |
+| Not on the games screen | Public? Default branch? `game.json` or `pxt.json` valid, and not too deep? For MakeCode: `main.ts` in `files`, and `arcade` as the target? |
 | "it uses things Arcade Box can't convert yet" | The message names file and line. Follow "Don't shrink the game to fit" |
 | Stops while playing | The checker, then the log on the Pi: `~/.local/share/arcade-box/logs/` |
 | Worked here, not there | Is the Pi's Arcade Box up to date? Is the game? Compare with the published branch, not a local copy that may be old |

@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import subprocess
@@ -107,7 +108,10 @@ class FakeGitHub:
         elif "codeload" in url:
             return make_zip(self.files)
         else:
-            data = self.files[url.split("/main/")[1]]
+            path = url.split("/main/")[1]
+            if path not in self.files:
+                raise github.NotFound("GitHub couldn't find that.")
+            data = self.files[path]
         return io.BytesIO(json.dumps(data).encode())
 
 
@@ -352,8 +356,8 @@ def all_rows(app):
 
 def open_row(app, stick, label):
     """Go to it in System like a player would, and press A."""
-    app.tab, app.category = 2, next((n for n, (_, rows) in app.categories().items() if label in [r[0] for r in rows]), None)
-    app.rows[2] = [r[0] for r in app.system_rows()].index(label)
+    app.in_system, app.category = True, next((n for n, (_, rows) in app.categories().items() if label in [r[0] for r in rows]), None)
+    app.row = [r[0] for r in app.system_rows()].index(label)
     press(app, stick, 0)
 
 
@@ -418,32 +422,195 @@ def test_converts_again_before_playing(app, monkeypatch):
 
 
 def test_whole_trip_with_only_a_controller(app, stick, monkeypatch):
-    assert app.tab == 1
+    app.user = "me"
+    app.reload_games()
+    assert app.shelf.title == "me" and not app.shelf.entries
     press(app, stick, 0)            # look on GitHub
     finish_job(app)
-    assert [g.name for g in app.remote] == ["Good Game"]
-    press(app, stick, 0)            # install
+    assert [e.name for e in app.shelf.entries] == ["Good Game"]
+    assert app.status(app.shelf.entries[0])[0] == "Not installed yet"
+    press(app, stick, 0)
+    assert [label for label, _ in app.dialog[1]] == ["Install", "Cancel"]
+    press(app, stick, 0)
     finish_job(app)
     assert [g.manifest.name for g in app.games] == ["Good Game"]
     played = []
     monkeypatch.setattr("arcadebox.app.play", lambda *a: played.append(a[0]) or "")
-    press(app, stick, 0)            # play from Get Games
-    press(app, stick, 12)           # My Games
     press(app, stick, 0)
-    assert len(played) == 2
-    press(app, stick, 1)            # options
+    assert [label for label, _ in app.dialog[1]] == ["Play", "Remove (keeps high scores)", "Cancel"]
+    press(app, stick, 0)
+    assert len(played) == 1
+    app.shelf.entries[0].remote.version = "newer"
+    assert app.status(app.shelf.entries[0])[0] == "Update available"
+    press(app, stick, 0)
+    assert [label for label, _ in app.dialog[1]][:2] == ["Play", "Update"]
+    press(app, stick, 11)
     press(app, stick, 11)
     press(app, stick, 0)            # remove
-    assert app.games == []
-    press(app, stick, 12)           # Settings
+    assert app.games == [] and len(app.shelf.entries) == 1
+    press(app, stick, 2)            # MENU: System
+    assert app.in_system
     for _ in range(5):
         press(app, stick, 11)
     press(app, stick, 0)            # exit
     assert not app.running
 
 
+def remote(name, repo="me/", kind="pygame", version="1"):
+    return github.RemoteGame(repo + name, "main", "", version, name, "", kind)
+
+
+def test_shelves(app, stick, monkeypatch):
+    lists = {"me": [remote("a"), remote("b"), remote("c")], "them/x": [remote("x", "them/")], "none": []}
+    monkeypatch.setattr(github, "cached_games", lambda source: list(lists[source]))
+    install({"game.json": {"name": "Lost"}, "main.py": ""})     # from me/repo, which isn't listed
+    app.user, app.others = "me", ["them/x", "none"]
+    app.reload_games()
+    assert [(s.title, len(s.entries)) for s in app.shelves] == [("me", 3), ("x", 1), ("none", 0), ("On this Pi", 1)]
+
+    def chosen():
+        return app.shelf.entries[app.pick()].name
+    assert chosen() == "a"
+    press(app, stick, 13)
+    assert chosen() == "b"
+    press(app, stick, 11)
+    assert app.shelf.title == "x"
+    press(app, stick, 13)
+    assert chosen() == "x"
+    press(app, stick, 11)
+    assert app.shelf.title == "none"
+    press(app, stick, 11)
+    assert chosen() == "Lost"
+    press(app, stick, 11)
+    assert chosen() == "b", "remembered, and around the end"
+    lists["me"].insert(0, remote("0"))
+    app.reload_games()
+    assert chosen() == "b", "stays on the same game"
+    del lists["me"][2]
+    app.reload_games()
+    assert chosen() == "a" or chosen() == "c"
+    app.go_to(0)
+    press(app, stick, 12)
+    assert chosen() == "c", "around the end"
+    app.others = []
+    app.shelf_key = "them/x"
+    app.reload_games()
+    assert app.shelf.title == "me"
+    app.frame()
+
+
+def test_menu_does_not_open_system_after_leaving_a_game(app, stick, monkeypatch):
+    install({"game.json": GOOD, "main.py": ""})
+    app.reload_games()
+
+    def leave(*args):
+        stick.buttons[2] = 1        # MENU is held to leave
+        return ""
+    monkeypatch.setattr(app_module, "play", leave)
+    app.start_game(app.games[0])
+    app.frame()
+    app.frame()
+    assert not app.in_system
+    stick.buttons[2] = 0
+    app.frame()
+    press(app, stick, 2)
+    assert app.in_system
+
+
+def test_menu_music(app, stick, monkeypatch):
+    music, busy = app_module.music, []
+    monkeypatch.setattr(music, "_playing", False)
+    app.music_at = 0
+    app.play_music()
+    assert music._playing and pygame.mixer.music.get_busy()
+    install({"game.json": GOOD, "main.py": ""})
+    app.reload_games()
+    monkeypatch.setattr(app_module, "play", lambda *a: busy.append(pygame.mixer.get_init()) or "")
+    app.start_game(app.games[0])
+    assert busy == [None], "the game gets the sound"
+    app.play_music()
+    assert music._playing
+    app.start_job(lambda progress: time.sleep(0.2), lambda _: None, silent=True)
+    app.play_music()
+    assert not music._playing
+    finish_job(app)
+    app.play_music()
+    assert music._playing
+    for _ in range(3):
+        open_row(app, stick, "Menu music")
+    assert app.music == "Off" and not music._playing
+    app.play_music()
+    assert not music._playing and App(windowed=True).music == "Off"
+    open_row(app, stick, "Menu music")
+    app.play_music()
+    app.fall_asleep()
+    assert app.music == "Quiet" and not music._playing
+
+
+ART = """namespace art {
+    export const TILE = img`
+        %s
+    `
+    export const SANTA = img`
+        %s
+    `
+}""" % ("\n".join(["1 2 3 4 5 6 7 8 9 a b c"] * 12), "\n".join([". . . . . . . . . . . ."] + [". 2 2 2 5 5 5 8 8 8 8 ."] * 9))
+
+
+def test_pictures(monkeypatch, app):
+    from arcadebox import icons
+    files = {"pxt.json": json.dumps({"files": ["main.ts", "art.ts", "../x.ts"]}), "art.ts": ART, "main.ts": "x" * 200000}
+    asked = []
+
+    def read(path):
+        asked.append(path)
+        if path not in files:
+            raise FileNotFoundError(path)
+        return files[path].encode() if isinstance(files[path], str) else files[path]
+    picture = icons.find("makecode", "Santa Dash", read)
+    assert picture.get_size() == (10, 9) and picture.get_at((0, 0))[:3] == (255, 33, 33)
+    assert "../x.ts" not in asked
+
+    # From the asset editor: two bytes of colors for each column of 8
+    data = b"\x87\x04" + bytes([8, 0, 8, 0, 0, 0]) + bytes([0x21, 0x21, 0x35, 0x35] * 8)
+    files["pxt.json"] = json.dumps({"files": ["images.g.jres"]})
+    files["images.g.jres"] = json.dumps({"*": {"mimeType": "image/x-mkcd-f4"}, "image1": {
+        "data": base64.b64encode(data).decode(), "displayName": "hero"}, "bad": {"data": "!"}})
+    picture = icons.find("makecode", "Hop", read)
+    assert picture.get_size() == (8, 8)
+    assert [picture.get_at((0, y))[:3] for y in (0, 1)] == [(255, 255, 255), (255, 33, 33)]
+
+    files["icon.png"] = b"not a picture"
+    assert icons.find("makecode", "Hop", read).get_size() == (8, 8)
+    buffer = io.BytesIO()
+    pygame.image.save(pygame.Surface((30, 20)), buffer, "x.png")
+    files["icon.png"] = buffer.getvalue()
+    assert icons.find("pygame", "Hop", read).get_size() == (30, 20)
+    assert icons.find("pygame", "Hop", lambda path: (_ for _ in ()).throw(FileNotFoundError())) is None
+
+    # One odd game doesn't stop the rest.
+    monkeypatch.setattr(github, "fetch_file", lambda game, path: read(path) if "ok" in game.repo else 1 / 0)
+    icons.find_missing([remote("odd"), remote("ok")])
+    assert icons.icon_file(remote("ok").id, "1").stat().st_size
+
+    # Kept until the game changes. Being offline isn't the same as having none.
+    game = remote("hop", version="1")
+    monkeypatch.setattr(github, "fetch_file", lambda game, path: (_ for _ in ()).throw(github.GitHubError("offline")))
+    icons.find_missing([game])
+    assert not icons.icon_file(game.id, "1").exists()
+    monkeypatch.setattr(github, "fetch_file", lambda game, path: read(path))
+    icons.find_missing([game])
+    assert icons.icon_file(game.id, "1").stat().st_size
+    del files["icon.png"]
+    game.version = "2"
+    icons.find_missing([game])
+    assert not icons.icon_file(game.id, "1").exists() and icons.icon_file(game.id, "2").stat().st_size == 0
+    from arcadebox.shelves import CARD, Entry
+    assert app.card(Entry(game)).get_size() == CARD
+
+
 def test_type_a_name_with_the_controller(app, stick):
-    app.tab, app.user = 2, ""
+    app.in_system, app.user = True, ""
     app.frame()
     open_row(app, stick, "GitHub name")
     press(app, stick, 13)
@@ -455,7 +622,7 @@ def test_type_a_name_with_the_controller(app, stick):
 
 
 def test_enter_finishes_typing_without_reopening(app, monkeypatch):
-    app.tab = 2
+    app.in_system = True
     app.edit_name()
     keys = {pygame.K_RETURN: True}
     monkeypatch.setattr(pygame.key, "get_pressed", lambda: type("K", (), {"__getitem__": lambda s, k: keys.get(k, False)})())
@@ -591,10 +758,11 @@ def test_games_are_checked_in_the_background(app, monkeypatch):
 
     app.user = "me"
     app.reload_games()
+    app.go_to(0)
     app.check_for_games()
     assert not looks, "not until an hour has passed"
     look()
-    assert app.remote[app.rows[1]].id == found[1].id, "stays on the same game"
+    assert app.shelf.entries[app.pick()].id == found[1].id, "stays on the same game"
     app.message = ("", app.message[1])
     look()
     app.check_for_games()
@@ -708,7 +876,7 @@ def test_reads_what_real_devices_send(monkeypatch):
 def test_greyed_out_without_bluetooth(app, stick, monkeypatch):
     monkeypatch.setattr(bluetooth, "add_controller", lambda *a: pytest.fail("tried anyway"))
     monkeypatch.setattr(bluetooth, "status", lambda: ("This Pi has no Bluetooth", 0))
-    app.tab, app.category, app.rows[2] = 2, "Controllers", 1
+    app.in_system, app.category, app.row = True, "Controllers", 1
     deadline = time.monotonic() + 5
     while not app.bluetooth[0] and time.monotonic() < deadline:
         app.check_bluetooth()
@@ -827,23 +995,25 @@ def test_add_and_remove_in_settings(app, stick, monkeypatch):
 
 
 def test_system_categories(app, stick):
-    app.tab = 0
-    press(app, stick, 12)       # left, to System
-    assert app_module.TABS[app.tab] == "System"
+    press(app, stick, 2)        # MENU
+    assert app.in_system
     assert len(app.system_rows()) <= app_module.ROWS, "no scrolling to find Shut down"
     press(app, stick, 11)
     press(app, stick, 0)        # Controllers
-    assert app.system_rows()[0][:2] == ("< Back", "Controllers") and app.rows[2] == 1
+    assert app.system_rows()[0][:2] == ("< Back", "Controllers") and app.row == 1
     press(app, stick, 1)        # B goes back to where it was
-    assert app.category is None and app.system_rows()[app.rows[2]][0] == "Controllers"
+    assert app.category is None and app.system_rows()[app.row][0] == "Controllers"
     press(app, stick, 0)
     press(app, stick, 10)
     press(app, stick, 0)        # and so does < Back
-    assert app.category is None and app.rows[2] == 1
+    assert app.category is None and app.row == 1
     press(app, stick, 0)
-    press(app, stick, 13)       # another screen
-    press(app, stick, 12)
-    assert app.tab == 2 and app.category is None and app.rows[2] == 0
+    press(app, stick, 2)        # to the games
+    assert not app.in_system
+    press(app, stick, 2)
+    assert app.in_system and app.category is None and app.row == 0
+    press(app, stick, 1)
+    assert not app.in_system, "B goes back too"
 
 
 def test_sleep(app, stick, monkeypatch):
@@ -873,9 +1043,9 @@ def test_sleep(app, stick, monkeypatch):
     assert app.asleep
     wait(10)
     assert not any(app.screen.get_at((x, y))[:3] != (0, 0, 0) for x in range(0, 640, 5) for y in range(0, 360, 5))
-    tab, row = app.tab, list(app.rows)
+    before = app.in_system, app.row
     press(app, stick, 11)
-    assert not app.asleep and (app.tab, app.rows) == (tab, row), "the button only wakes it"
+    assert not app.asleep and (app.in_system, app.row) == before, "the button only wakes it"
 
     app.sleep_on = False
     wait(3700)
@@ -1001,7 +1171,7 @@ def test_sound_outputs(monkeypatch):
 
 def test_sound_in_settings(app, monkeypatch):
     app.sound = [], "No sound here"
-    [(_, note, action, _)] = app.sound_rows()
+    [_, (_, note, action, _)] = app.sound_rows()
     action()
     assert note == "Not available" and app.message[0] == "No sound here"
 
@@ -1017,11 +1187,11 @@ def test_sound_in_settings(app, monkeypatch):
             o.chosen = o is output
     monkeypatch.setattr(sound, "choose", choose)
     app.sound = outputs, ""
-    assert [r[1] for r in app.sound_rows()] == ["Headphone jack", "40%"]
+    assert [r[1] for r in app.sound_rows()] == ["Headphone jack", "40%", "Quiet"]
     app.choose_sound()
     app.dialog[1][1][1]()
     finish_job(app)
-    assert done == ["tv", "chime"] and [r[1] for r in app.sound_rows()] == ["TV (HDMI)", "80%"]
+    assert done == ["tv", "chime"] and [r[1] for r in app.sound_rows()] == ["TV (HDMI)", "80%", "Quiet"]
     app.change_volume()
     finish_job(app)
     assert done[2:] == [("tv", 100), "chime"]
@@ -1058,7 +1228,7 @@ def test_pi_updates_ask_for_a_password(app, stick, monkeypatch):
         state.on, state.restart = on, restart
         return True, "ok"
     monkeypatch.setattr(system, "set_pi_updates", change)
-    app.pi, app.tab = state, 2
+    app.pi, app.in_system = state, True
 
     def choose(label):
         open_row(app, stick, label)

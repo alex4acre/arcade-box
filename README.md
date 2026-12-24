@@ -4,6 +4,10 @@ A game launcher for Raspberry Pi and other Linux computers. Browse the games
 on your GitHub, install them, and play them with a Joy-Con, any gamepad or a
 keyboard.
 
+Every game is a big picture. **Left/Right** chooses a game and **Up/Down** goes to
+someone else's games. **A** shows what you can do with it: Play, Update, Install or
+Remove. **MENU** opens **System**, with the settings, and MENU again goes back.
+
 ## Set up
 
 On the Pi, in a terminal:
@@ -22,7 +26,7 @@ you to run `./install.sh` in a terminal to finish.
 
 **System > Games > Other people's games** adds up to six more places to look: a GitHub
 name for all of someone's games, or `name/repository` for one. Their MakeCode
-and Pygame games then show up in **Get Games** too.
+and Pygame games then get a row of their own on the games screen.
 
 The Pi can only download from **public** repositories. No GitHub login is
 stored on it.
@@ -47,7 +51,8 @@ this in **System > Controllers > Controller setup**, which also puts a Joy-Con b
 the standard buttons.
 
 **System > Sound > Sound comes out of** picks the TV or the headphone jack, and plays
-three notes so you know it works. **Volume** is just below it. MakeCode games
+three notes so you know it works. **Volume** is just below it, and so is **Menu
+music**: Quiet, Medium, Loud or Off. It stops while you play. MakeCode games
 with songs also have **Music** in their pause menu.
 
 **System > Updates > Automatic Pi updates** keeps the operating system up to date. The
@@ -65,6 +70,7 @@ it's in the middle of an update. The same menu can restart it.
 | Move | Arrows or WASD | Stick or d-pad |
 | A: choose, main action | Z, Space or Enter | A |
 | B: back, second action | X or Backspace | B |
+| MENU: System, on the games screen | Tab | - or +, or your MENU button |
 | Pause menu, with **Music** and **Exit game** (MakeCode games) | Tab | Press MENU |
 | Leave any game | Esc (in games that use `Controls`) | Hold MENU for 2 seconds |
 
@@ -95,6 +101,12 @@ a folder inside one, such as `games/my-game/`.
   "image": "cover.png"
 }
 ```
+
+The picture on the games screen is `image` from `game.json`, or else a file named
+`icon.png` or `cover.png` next to it. Without one, a MakeCode game gets the sprite
+that looks most like its hero, or a screenshot once it's been played. Small sprites
+(up to 64x64, see-through background) stand on a colored card. Anything bigger fills
+the card, which is 4:3.
 
 Only `name` is required. `main.py` can start like this:
 
@@ -131,7 +143,7 @@ variable. They survive updates and removing the game. See
 `games/firefly-catch` for a complete example; its `settings.py` is a good
 place to start changing things.
 
-When you push a change to GitHub, the game shows **Update** in Get Games within
+When you push a change to GitHub, the game shows **Update available** within
 an hour. Press B there to check right away. If
 the new version has a typing mistake that Python can spot, Arcade Box says
 which line and keeps the old version.

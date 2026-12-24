@@ -6,7 +6,7 @@ import time
 
 import pygame
 
-from . import bigfoot, bluetooth, github, library, sound, system
+from . import bigfoot, bluetooth, github, icons, library, music, shelves, sound, system
 from .paths import controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
@@ -15,7 +15,6 @@ from .sdk.arcade_input import ACTIONS, EXTRAS, Controls, built_in, load_mappings
 W, H = 640, 360
 BG, PANEL, LINE = (18, 22, 40), (30, 36, 62), (58, 68, 108)
 TEXT, DIM, ACCENT, GOOD, BAD = (240, 240, 232), (160, 168, 196), (255, 200, 64), (120, 214, 130), (255, 130, 110)
-TABS = ("My Games", "Get Games", "System")
 CHECK_EVERY = 6 * 60 * 60     # seconds between looks for a new Arcade Box
 CHECK_GAMES_EVERY = 60 * 60   # and for new versions of the games
 ROWS, ROW_H, LIST_TOP = 7, 34, 62
@@ -64,9 +63,15 @@ class App:
         self.windowed = windowed
         self.running = True
         self.restart = False
-        self.tab = 0
-        self.rows = [0, 0, 0]
+        self.in_system = False  # or else on the games screen
+        self.row = 0            # in System
         self.category = None    # the part of System that's open
+        self.shelf_key = None   # the shelf that's showing
+        self.picks = {}         # the chosen game on each shelf: (id, place)
+        self.slide = 0.0        # the pictures glide to the chosen game
+        self.drop = 0.0         # and to another shelf
+        self.finding_pictures = None
+        self.more_pictures = False
         self.message = ("", TEXT)
         self.job = None
         self.dialog = None      # (title, [(label, action), ...])
@@ -87,6 +92,8 @@ class App:
         self.sound = [], ""     # what sound.status() last said
         self.looking = None     # a quiet look for new versions of the games
         self.look_at = time.monotonic() + CHECK_GAMES_EVERY
+        self.music_at = time.monotonic() + 10   # or sooner, once the sound is set up
+        self.music_again = False
         settings = read_json(self.settings_file(), {})
         self.user = settings.get("github_user") or system.guess_github_user()
         others = settings.get("sources")
@@ -97,14 +104,14 @@ class App:
         self.sleep_on = settings.get("sleep") is not False
         after = settings.get("sleep_after")
         self.sleep_after = after if after in SLEEP_TIMES else 15
+        level = settings.get("music")
+        self.music = level if level in music.LEVELS else "Quiet"
         self.asleep = None      # since when
         self.active_at = self.frame_at = time.monotonic()
         self.restore_sound(True, tries=30)
         threading.Thread(target=self.wait_for_bluetooth, daemon=True).start()
         library.recover()
         self.reload_games()
-        if not self.games:
-            self.tab = 1
         self.open_screen()
 
     # --- setup -------------------------------------------------------------
@@ -125,14 +132,42 @@ class App:
         pygame.mouse.set_visible(self.windowed)
         # The desktop doesn't notice controllers, so it could switch the TV off while someone plays.
         pygame.display.set_allow_screensaver(False)
-        self.fonts = {size: pygame.font.Font(None, size) for size in (18, 22, 26, 34)}
+        self.fonts = {size: pygame.font.Font(None, size) for size in (18, 22, 26, 34, 90)}
         self.controls = Controls(controls_file(), escape_quits=False)
         self.clock = pygame.time.Clock()
 
     def reload_games(self):
         self.games = library.installed_games()
-        self.versions = {g.id: g.version for g in self.games}
         self.remote = github.all_cached_games(self.sources())
+        self.shelves = shelves.build(self.sources(), self.games)
+        self.find_pictures()
+
+    def find_pictures(self):
+        """In the background. The cards change as soon as they're found."""
+        self.more_pictures = bool(self.finding_pictures and self.finding_pictures.is_alive())
+        if self.more_pictures:
+            return      # until that's done
+        # An update can have another picture, so what's on GitHub counts.
+        games = {g.id: g for g in self.games + self.remote}.values()
+        missing = [g for g in games if not icons.icon_file(g.id, g.version).exists()]
+        if missing:
+            self.finding_pictures = threading.Thread(target=icons.find_missing, args=(missing,), daemon=True)
+            self.finding_pictures.start()
+
+    @property
+    def shelf(self):
+        return next((s for s in self.shelves if s.key == self.shelf_key), self.shelves[0] if self.shelves else None)
+
+    def pick(self):
+        """Which game on this shelf is chosen. Stays on the same one when the list changes."""
+        shelf = self.shelf
+        if not shelf or not shelf.entries:
+            return 0
+        gid, place = self.picks.get(shelf.key, ("", 0))
+        return next((i for i, e in enumerate(shelf.entries) if e.id == gid), min(place, len(shelf.entries) - 1))
+
+    def go_to(self, place):
+        self.picks[self.shelf.key] = self.shelf.entries[place].id, place
 
     def sources(self):
         """Everywhere to look for games."""
@@ -140,7 +175,8 @@ class App:
 
     def save_settings(self):
         write_json(self.settings_file(), {"github_user": self.user, "sources": self.others, "sound": self.saved_sound,
-                                          "sleep": self.sleep_on, "sleep_after": self.sleep_after})
+                                          "sleep": self.sleep_on, "sleep_after": self.sleep_after,
+                                          "music": self.music})
 
     def save_sound(self, result):
         """Remember it here, because the Pi can forget after a restart or when the TV was off."""
@@ -160,6 +196,7 @@ class App:
                     return
                 try:
                     if sound.restore(saved, volume_too):
+                        self.music_again = True     # in case it plays on another output
                         return
                 except sound.SoundError:
                     pass
@@ -191,38 +228,37 @@ class App:
             line = word or ""
         return y
 
-    def cover(self, path):
-        try:
-            key = (str(path), path.stat().st_mtime)
-        except (AttributeError, OSError):
-            return None
-        if key not in self.covers:
+    def card(self, entry):
+        """The game's big picture, from the best file there is."""
+        for path in entry.pictures():
             try:
-                image = pygame.image.load(str(path)).convert_alpha()
-                scale = min(208 / image.get_width(), 117 / image.get_height())
-                size = (max(1, int(image.get_width() * scale)), max(1, int(image.get_height() * scale)))
-                self.covers[key] = pygame.transform.scale(image, size)
-            except (pygame.error, OSError, ZeroDivisionError):
-                self.covers[key] = None
-        return self.covers[key]
+                info = path.stat()
+            except OSError:
+                continue
+            key = (str(path), info.st_mtime, entry.name)
+            if info.st_size and key not in self.covers:
+                try:
+                    self.covers[key] = shelves.make_card(entry.name, pygame.image.load(str(path)), self.fonts[90])
+                except (pygame.error, OSError, ValueError):
+                    self.covers[key] = None
+            if self.covers.get(key):
+                return self.covers[key]
+        if entry.name not in self.covers:
+            self.covers[entry.name] = shelves.make_card(entry.name, None, self.fonts[90])
+        return self.covers[entry.name]
 
     def draw(self):
         self.screen.fill(BG)
         if self.typing is not None:
             self.draw_typing()
         else:
-            x = 20
-            for i, name in enumerate(TABS):
-                on = i == self.tab
-                self.text(name, x, 16, 34, ACCENT if on else DIM)
-                width = self.fonts[34].size(name)[0]
-                if on:
-                    pygame.draw.rect(self.screen, ACCENT, (x, 44, width, 3))
-                x += width + 32
+            if self.in_system:
+                self.draw_system()
+            else:
+                self.draw_shelf()
             if self.update_ready:
                 pygame.draw.rect(self.screen, ACCENT, (W - 126, 16, 112, 26), border_radius=8)
                 self.text("Update ready", W - 70, 23, 18, BG, center=True)
-            [self.draw_games, self.draw_remote, self.draw_system][self.tab]()
         if self.dialog:
             self.draw_dialog()
         message, color = self.message
@@ -252,15 +288,14 @@ class App:
             return "Type, or pick letters with A.   B: delete a letter   Esc: cancel"
         if self.dialog:
             return "Up/Down: choose   A: OK   B: cancel"
-        if self.tab == 0:
-            return "Left/Right: switch screens   A: play   B: options   In a game, MENU: exit"
-        if self.tab == 1:
-            return "Left/Right: switch screens   A: install, update or play   B: check for updates"
-        return "Left/Right: switch screens   A: choose" + ("   B: back" if self.category else "")
+        if self.in_system:
+            return "Up/Down: choose   A: OK   " + ("B: back   " if self.category else "") + "MENU: games"
+        updown = "Up/Down: whose games   " if len(self.shelves) > 1 else ""
+        return f"Left/Right: game   {updown}A: choose   B: look for new games   MENU: system"
 
     def draw_list(self, rows, width):
         """rows: [(label, note, note color, label color)]. Scrolls to keep the choice in view."""
-        row = self.rows[self.tab]
+        row = self.row
         top = max(0, min(row - ROWS // 2, len(rows) - ROWS))
         for i, (label, note, color, *shade) in enumerate(rows[top:top + ROWS], top):
             y = LIST_TOP + (i - top) * ROW_H
@@ -275,52 +310,75 @@ class App:
         if top + ROWS < len(rows):
             self.text("more", 12 + width // 2, LIST_TOP + ROWS * ROW_H - 4, 18, DIM, center=True)
 
-    def draw_details(self, name, about, cover, kind, extra):
-        pygame.draw.rect(self.screen, PANEL, (404, LIST_TOP, 224, 236), border_radius=8)
-        image = self.cover(cover)
-        if image:
-            self.screen.blit(image, (516 - image.get_width() // 2, LIST_TOP + 8))
-        else:
-            pygame.draw.rect(self.screen, LINE, (412, LIST_TOP + 8, 208, 117), border_radius=6)
-            self.text(name, 516, LIST_TOP + 56, 26, TEXT, 196, center=True)
-        self.text(name, 412, LIST_TOP + 132, 22, TEXT, 208)
-        self.wrapped(about, 412, LIST_TOP + 152, 208, lines=3)
-        self.text(f"{kind}  {extra}", 412, LIST_TOP + 214, 18, DIM, 208)
-
     def draw_empty(self, title, about):
         self.text(title, W // 2, 140, 34, TEXT, center=True)
         self.text(about, W // 2, 176, 22, DIM, center=True)
 
-    def draw_games(self):
-        if not self.games:
-            return self.draw_empty("No games yet", "Go right to Get Games to install one.")
-        newest = {g.id: g.version for g in self.remote}
-        self.draw_list([(g.manifest.name, "Update" if newest.get(g.id, g.version) != g.version else "", ACCENT)
-                        for g in self.games], 380)
-        g = self.games[self.rows[0]]
-        self.draw_details(g.manifest.name, g.manifest.description, g.cover, self.kind(g.manifest.type), "")
+    def smaller(self, card, size):
+        """The same card, further away. Made once, in a few sizes, because the Pi is slow."""
+        step = round((1 - size) / (1 - shelves.SMALL) * 8)
+        if not step:
+            return card
+        key = (id(card), step)      # cards are never thrown away, so an id stays theirs
+        if key not in self.covers:
+            size = 1 - (1 - shelves.SMALL) * step / 8
+            small = pygame.transform.scale(card, (int(card.get_width() * size), int(card.get_height() * size)))
+            shade = 255 - 14 * step
+            small.fill((shade, shade, shade, 255), special_flags=pygame.BLEND_RGBA_MULT)
+            self.covers[key] = small
+        return self.covers[key]
 
-    def draw_remote(self):
-        if not self.remote:
-            if self.sources():
-                return self.draw_empty(f"No games found for {', '.join(self.sources())[:40]}", "Press A to look on GitHub.")
-            return self.draw_empty("Whose games?", "Set your GitHub name in System > Games.")
-        self.draw_list([(g.name, *self.status(g)) for g in self.remote], 380)
-        g = self.remote[self.rows[1]]
-        self.draw_details(g.name, g.description, library.Path(g.cover) if g.cover else None,
-                          self.kind(g.type),
-                          g.repo.split("/")[g.repo.split("/")[0].lower() == self.user.lower()])
+    def draw_shelf(self):
+        shelf = self.shelf
+        if not shelf:
+            return self.draw_empty("Whose games?", "Press A to set your GitHub name.")
+        self.text(shelf.title, W // 2, 16, 34, ACCENT, 330, center=True)
+        if len(self.shelves) > 1:
+            here = self.shelves.index(shelf)
+            half = min(330, self.fonts[34].size(shelf.title)[0]) // 2 + 20
+            for side in (-1, 1):
+                x = W // 2 + side * half
+                pygame.draw.polygon(self.screen, DIM, [(x - 6, 26), (x + 6, 26), (x, 18)])
+                pygame.draw.polygon(self.screen, DIM, [(x - 6, 31), (x + 6, 31), (x, 39)])
+            for i in range(len(self.shelves)):
+                pygame.draw.circle(self.screen, ACCENT if i == here else LINE,
+                                   (W // 2 + (i * 2 - len(self.shelves) + 1) * 7, 48), 3)
+        if not shelf.entries:
+            return self.draw_empty("No games here yet", "Press A to look on GitHub.")
+        pick = self.pick()
+        self.slide += (pick - self.slide) * 0.4
+        if abs(pick - self.slide) < 0.01:
+            self.slide = pick
+        self.drop = self.drop * 0.55 if abs(self.drop) > 1 else 0
+        middle = 142 + int(self.drop)
+        for i in sorted(range(len(shelf.entries)), key=lambda i: -abs(i - self.slide)):     # the chosen one on top
+            x, size = shelves.place(i - self.slide)
+            if abs(x) > W // 2 + shelves.CARD[0]:
+                continue
+            card = self.card(shelf.entries[i])
+            if size < 1:
+                card = self.smaller(card, size)
+            box = card.get_rect(center=(W // 2 + int(x), middle))
+            self.screen.blit(card, box)
+            if i == pick:
+                pygame.draw.rect(self.screen, ACCENT, box.inflate(8, 8), 3, border_radius=15)
+        entry = shelf.entries[pick]
+        self.text(entry.name, W // 2, 232, 34, TEXT, W - 60, center=True)
+        note, color = self.status(entry)
+        self.text(note, W // 2, 260, 22, color, center=True)
+        self.wrapped(entry.about, W // 2, 282, W - 120, 18, DIM, lines=2, center=True)
 
     @staticmethod
     def kind(name):
         return PLATFORMS[name].label if name in PLATFORMS else name
 
-    def status(self, game):
-        if game.type not in PLATFORMS:
+    @staticmethod
+    def status(entry):
+        if not entry.supported:
             return "Not supported yet", DIM
-        if game.id not in self.versions:
-            return "Install", ACCENT
-        return ("Installed", GOOD) if self.versions[game.id] == game.version else ("Update", ACCENT)
+        if entry.newer:
+            return "Update available", ACCENT
+        return ("Ready to play", GOOD) if entry.installed else ("Not installed yet", ACCENT)
 
     def system_rows(self):
         """What the System screen lists now: the categories, or what's in one."""
@@ -361,12 +419,12 @@ class App:
         }
 
     def open_category(self, name):
-        self.category, self.rows[2] = name, 1
+        self.category, self.row = name, 1
         self.say("")
 
     def leave_category(self):
         if self.category:
-            self.rows[2] = list(self.categories()).index(self.category)
+            self.row = list(self.categories()).index(self.category)
         self.category = None
         self.say("")
 
@@ -382,6 +440,7 @@ class App:
 
     def fall_asleep(self):
         """Black screen, and as little work as possible, until someone presses a button."""
+        music.stop()
         self.asleep = time.monotonic()
         self.say("")
         self.controls.wait_for_release()
@@ -438,13 +497,20 @@ class App:
 
     def sound_rows(self):
         found, problem = self.sound
+        tune = ("Menu music", self.music, self.change_music)
         if not found:
-            return [("Sound", "Not available" if problem else "", lambda: self.say(problem or "Looking..."), DIM)]
+            return [tune, ("Sound", "Not available" if problem else "", lambda: self.say(problem or "Looking..."), DIM)]
         now = next((o for o in found if o.chosen), None)
         rows = [("Sound comes out of", now.name if now else "Choose", self.choose_sound)]
         if now:
             rows.append(("Volume  (A: louder)", "Muted" if now.muted else f"{now.volume}%", self.change_volume))
-        return rows
+        return [*rows, tune]
+
+    def change_music(self):
+        levels = list(music.LEVELS)
+        self.music = levels[(levels.index(self.music) + 1) % len(levels)]
+        music.set_level(self.music)
+        self.save_settings()
 
     def choose_sound(self):
         def pick(output):
@@ -457,7 +523,7 @@ class App:
             def done(result):
                 self.save_sound(result)
                 self.say(f"Did you hear three notes from {output.name}? If not, choose another, or turn that up.", GOOD)
-            self.start_job(work, done)
+            self.start_job(work, done, silent=True)
 
         self.open_dialog("Where should the sound come out?", [
             (o.name + ("  (now)" if o.chosen else ""), lambda o=o: pick(o)) for o in self.sound[0][:6]]
@@ -475,7 +541,7 @@ class App:
             sound.chime()
             return sound.status()
 
-        self.start_job(work, self.save_sound)
+        self.start_job(work, self.save_sound, silent=True)
 
     def player_rows(self):
         """Who is player 1, once there are two controllers."""
@@ -497,6 +563,7 @@ class App:
         self.say(f"Player 1: {one.stick.get_name()}.  Player 2: {two.stick.get_name()}.", GOOD)
 
     def draw_system(self):
+        self.text("System", 20, 16, 34, ACCENT)
         self.draw_list([(label, note, *(shade * 2 or (ACCENT, TEXT)))
                         for label, note, _, *shade in self.system_rows()], 616)
 
@@ -528,11 +595,23 @@ class App:
 
     # --- actions -----------------------------------------------------------
 
+    def play_music(self):
+        """Keeps the menu music going, unless there's a reason not to."""
+        if self.music_again:
+            self.music_again, self.music_at = False, 0
+            music.stop()
+        if time.monotonic() >= self.music_at and not (self.job and self.silent):
+            music.play(self.music)
+
     def say(self, text, color=TEXT):
         self.message = (text, color)
 
-    def start_job(self, work, done):
+    def start_job(self, work, done, silent=False):
+        """silent: no music meanwhile, because the job plays something itself"""
         self.message = ("", TEXT)
+        self.silent = silent
+        if silent:
+            music.stop()
         self.job = Job(work, done)
 
     def refresh(self):
@@ -577,7 +656,7 @@ class App:
                 self.save_settings()
                 self.reload_games()
                 self.say(problem or f"{name}: {len(games)} game{'' if len(games) == 1 else 's'} found."
-                         f"{' See Get Games.' if games else ''}", BAD if problem else GOOD)
+                         f"{' Press Up or Down on the games screen to get there.' if games else ''}", BAD if problem else GOOD)
 
             def look(progress):
                 try:
@@ -620,6 +699,7 @@ class App:
 
     def start_game(self, game):
         started = time.monotonic()
+        music.stop()
         self.restore_sound(False)       # the TV may have been off for a while
 
         def starting():
@@ -653,25 +733,29 @@ class App:
             else:       # controllers may have come or gone, and buttons may still be down
                 pygame.event.get()
                 self.controls = Controls(controls_file(), escape_quits=False)
+            self.controls.wait_for_release()    # MENU may still be down from leaving the game
         if error:
             self.say(f"{game.manifest.name} stopped: {error}", BAD)
         self.draw()
 
-    def play_id(self, gid):
-        for game in self.games:
-            if game.id == gid:
-                self.play(game)
-
     def open_dialog(self, title, options):
         self.dialog, self.dialog_row = (title, options), 0
 
-    def game_options(self, game):
-        newer = next((g for g in self.remote if g.id == game.id and g.version != game.version), None)
-        options = [("Play", lambda: self.play(game))]
-        if newer:
-            options.append(("Update", lambda: self.install(newer)))
-        options += [("Remove (keeps high scores)", lambda: self.remove(game)), ("Cancel", lambda: None)]
-        self.open_dialog(game.manifest.name, options)
+    def game_options(self, entry):
+        """What can be done with the chosen game."""
+        game, options = entry.installed, []
+        if not entry.supported:
+            return self.say(f"{self.kind(entry.type)} games aren't supported yet.", BAD)
+        if game:
+            options.append(("Play", lambda: self.play(game)))
+        if entry.newer:
+            options.append(("Update", lambda: self.install(entry.remote)))
+        if game:
+            options.append(("Remove (keeps high scores)", lambda: self.remove(game)))
+        else:
+            options.append(("Install", lambda: self.install(entry.remote)))
+        self.say("")
+        self.open_dialog(entry.name, options + [("Cancel", lambda: None)])
 
     def remove(self, game):
         library.remove(game.id)
@@ -782,7 +866,7 @@ class App:
 
     def check_bluetooth(self):
         """Keep System up to date with what Bluetooth can do."""
-        if self.tab != 2 or time.monotonic() < self.bluetooth_at:
+        if not self.in_system or time.monotonic() < self.bluetooth_at:
             return
         self.bluetooth_at = time.monotonic() + 3
 
@@ -794,16 +878,13 @@ class App:
 
     def check_for_games(self):
         """The same for the games. Says nothing, so being offline is no bother."""
+        if self.more_pictures and not self.finding_pictures.is_alive():
+            self.find_pictures()
         if self.looking:
             if self.looking.results.empty():
                 return
             self.looking = None
-            # Games can move in the list, so stay on the chosen one.
-            chosen = self.remote[self.rows[1]].id if self.remote else ""
             self.reload_games()
-            ids = [g.id for g in self.remote]
-            if chosen in ids:
-                self.rows[1] = ids.index(chosen)
         elif self.sources() and time.monotonic() >= self.look_at:
             self.look_at = time.monotonic() + CHECK_GAMES_EVERY
             sources = self.sources()
@@ -1000,8 +1081,8 @@ class App:
         y = c.pressed("down") - c.pressed("up")
         if x or y:
             self.repeat_at = now + 0.4
-        elif c.y and now >= self.repeat_at:
-            self.repeat_at, y = now + 0.1, c.y
+        elif (c.x or c.y) and now >= self.repeat_at:
+            self.repeat_at, x, y = now + (0.1 if c.y else 0.2), c.x, c.y
         return x, y
 
     def handle(self, events):
@@ -1017,37 +1098,45 @@ class App:
             if a and not b:
                 options[self.dialog_row][1]()
             return
-        if x:
-            if self.tab == 2:
+        if self.controls.pressed("menu"):
+            return self.switch_screen()
+        if self.in_system:
+            rows = self.system_rows()
+            self.row = max(0, min(self.row + y, len(rows) - 1))
+            if a:
+                rows[self.row][2]()
+            elif b and self.category:
                 self.leave_category()
-                self.rows[2] = 0
-            self.tab = (self.tab + x) % len(TABS)
-            if self.tab == 2:
-                self.pi = system.pi_updates()
-            self.say("")
-            return
-        rows = [self.games, self.remote, self.system_rows()][self.tab]
-        row = max(0, min(self.rows[self.tab] + y, len(rows) - 1))
-        self.rows[self.tab] = row
-        if self.tab == 0 and rows and (a or b):
-            self.play(rows[row]) if a else self.game_options(rows[row])
-        elif self.tab == 1 and (a or b):
-            if b or not rows:
-                self.refresh()
-            else:
-                self.choose_remote(rows[row])
-        elif self.tab == 2 and a:
-            rows[row][2]()
-        elif self.tab == 2 and b:
-            self.leave_category()
-
-    def choose_remote(self, game):
-        if game.type not in PLATFORMS:
-            self.say(f"{self.kind(game.type)} games aren't supported yet.", BAD)
-        elif self.versions.get(game.id) == game.version:
-            self.play_id(game.id)
+            elif b:
+                self.switch_screen()
         else:
-            self.install(game)
+            self.handle_shelf(x, y, a, b)
+
+    def switch_screen(self):
+        """Between the games and System."""
+        self.in_system, self.category, self.row = not self.in_system, None, 0
+        if self.in_system:
+            self.pi = system.pi_updates()
+        self.say("")
+
+    def handle_shelf(self, x, y, a, b):
+        shelf = self.shelf
+        if not shelf:
+            if a:
+                self.edit_name()
+            return
+        if y and len(self.shelves) > 1:
+            self.shelf_key = self.shelves[(self.shelves.index(shelf) + y) % len(self.shelves)].key
+            self.slide, self.drop = self.pick(), y * 70
+            return self.say("")
+        if x and shelf.entries:
+            self.go_to((self.pick() + x) % len(shelf.entries))
+            return self.say("")
+        if b or a and not shelf.entries:
+            self.refresh()
+        elif a:
+            self.go_to(self.pick())     # so it stays chosen if the list changes
+            self.game_options(shelf.entries[self.pick()])
 
     def handle_typing(self, events):
         for event in events:
@@ -1113,8 +1202,6 @@ class App:
                 self.setup_controller(stick)
             else:
                 self.handle(events)
-        for i, rows in enumerate((self.games, self.remote)):
-            self.rows[i] = max(0, min(self.rows[i], len(rows) - 1))
         self.draw()
         self.clock.tick(30)
 
@@ -1126,6 +1213,8 @@ class App:
                 self.check_for_update()
                 self.check_bluetooth()
                 self.check_for_games()
+            if not self.asleep:
+                self.play_music()
             self.frame()
         pygame.quit()
         if self.restart:
