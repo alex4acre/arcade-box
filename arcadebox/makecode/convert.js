@@ -9,6 +9,7 @@
 "use strict"
 const fs = require("fs")
 const path = require("path")
+const zlib = require("zlib")
 const [, , tsPath, gameDir, outDir] = process.argv
 const ts = require(path.resolve(tsPath))
 const K = ts.SyntaxKind
@@ -38,14 +39,30 @@ function finish(result) {
 
 // ------------------------------------------------------------------ load
 const config = JSON.parse(fs.readFileSync(path.join(gameDir, "pxt.json"), "utf8"))
-for (const name of Object.keys(config.dependencies || {}))
-    if (name != "device") problems.push(`the "${name}" extension`)
+// The version of something that comes with MakeCode is "*". Only extensions have a real one.
+const extensions = Object.keys(config.dependencies || {}).filter(name => config.dependencies[name] != "*")
 const names = (config.files || []).filter(f => /^[\w. -]+\.ts$/.test(f) && !f.endsWith(".d.ts"))
+if (names.includes("main.ts")) names.push(...names.splice(names.indexOf("main.ts"), 1))    // MakeCode runs it last
 if (!names.length) problems.push("no code files are listed in pxt.json")
 
 const sources = new Map()
-sources.set("api.d.ts", fs.readFileSync(path.join(__dirname, "api.d.ts"), "utf8"))
+const GALLERY = "gallery.d.ts"
+const API = ["api.d.ts", GALLERY]
+for (const f of API) sources.set(f, fs.readFileSync(path.join(__dirname, f), "utf8"))
 for (const f of names) sources.set(f, fs.readFileSync(path.join(gameDir, f), "utf8"))
+
+// The asset editor keeps the pixels of tiles in .jres files: {"myTiles.tile1": base64}
+const pictures = new Map()
+for (const f of (config.files || []).filter(f => /^[\w. -]+\.jres$/.test(f))) {
+    let entries
+    try { entries = JSON.parse(fs.readFileSync(path.join(gameDir, f), "utf8")) } catch (e) { problems.push(`${f} is damaged`); continue }
+    const shared = entries["*"] || {}
+    for (const key of Object.keys(entries)) {
+        const entry = typeof entries[key] == "string" ? { data: entries[key] } : entries[key]
+        const space = (entry.namespace || shared.namespace || "").replace(/\.$/, "")
+        if (key != "*" && typeof entry.data == "string") pictures.set((space ? space + "." : "") + (entry.id || key), entry.data)
+    }
+}
 const options = { noLib: true, target: ts.ScriptTarget.ES5, preserveConstEnums: true, types: [], noResolve: true }
 const host = {
     getSourceFile: (f, v) => sources.has(f) ? ts.createSourceFile(f, sources.get(f), v, true) : undefined,
@@ -72,7 +89,24 @@ for (const file of files) {
         problems.push(`${node.getText().slice(0, 60)} (${file.fileName} line ${line})`)
     }
 }
-if (problems.length) finish({ problems })
+// Is everything the game asks for in the asset editor's files?
+const assetTag = n => ts.isTaggedTemplateExpression(n) && /^(?:assets\.(\w+)|(tilemap)\d*)$/.exec(n.tag.getText())
+const assetNames = new Map()
+const look = (file, visit) => { const go = n => { visit(n); ts.forEachChild(n, go) }; go(file) }
+for (const file of files) look(file, n => {
+    const made = ts.isCallExpression(n) && /^helpers\.(_registerFactory|registerTilemapFactory)$/.exec(n.expression.getText())
+    if (!made) return
+    const kind = made[1] == "_registerFactory" && n.arguments[0] ? n.arguments[0].text : "tilemap"
+    look(n, c => { if (ts.isCaseClause(c) && c.expression.text !== undefined) assetNames.set(kind + " " + c.expression.text.trim(), true) })
+})
+for (const file of files) look(file, n => {
+    const tag = assetTag(n), name = tag && (n.template.text || "").trim()
+    if (tag && !assetNames.has(`${tag[1] || tag[2]} ${name}`))
+        problems.push(`the ${tag[1] || tag[2]} "${name}", missing from the project (${file.fileName} line ${file.getLineAndCharacterOfPosition(n.getStart()).line + 1})`)
+})
+
+// An extension only matters if the game uses something from it.
+if (problems.length) finish({ problems: [...extensions.map(name => `the "${name}" extension`), ...problems] })
 
 // ------------------------------------------------------------------ symbols
 function symbolOf(node) {
@@ -85,7 +119,7 @@ function valueSymbol(id) {
     return symbolOf(id)
 }
 function declOf(s) { return s && (s.valueDeclaration || (s.declarations && s.declarations[0])) }
-function isAmbient(s) { const d = declOf(s); return !d || d.getSourceFile().fileName == "api.d.ts" }
+function isAmbient(s) { const d = declOf(s); return !d || API.indexOf(d.getSourceFile().fileName) >= 0 }
 function isFunction(n) {
     return ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n) ||
         ts.isConstructorDeclaration(n) || ts.isGetAccessor(n) || ts.isSetAccessor(n)
@@ -253,6 +287,30 @@ function isPositive(n) {
     return false
 }
 
+// Is this certain not to be 0? Dividing by 0 is fine in TypeScript, but stops Python.
+function isNonZero(n) {
+    if (ts.isParenthesizedExpression(n)) return isNonZero(n.expression)
+    if (ts.isNumericLiteral(n)) return Number(n.text) != 0
+    if (ts.isPrefixUnaryExpression(n)) return n.operator == K.MinusToken && isNonZero(n.operand)
+    if (ts.isPropertyAccessExpression(n) && n.getText() == "Math.PI") return true
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind == K.AsteriskToken) return isNonZero(n.left) && isNonZero(n.right)
+    const s = ts.isIdentifier(n) ? symbolOf(n) : ts.isPropertyAccessExpression(n) ? symbolOf(n.name) : null, d = declOf(s)
+    return !!d && ts.isVariableDeclaration(d) && !!d.initializer && !(writes.get(s) || []).length && isNonZero(d.initializer)
+}
+// Could this look for something past the end of a list, where TypeScript finds undefined?
+function mayMiss(node) {
+    if (!ts.isElementAccessExpression(node) || !isArray(node.expression)) return false
+    const i = node.argumentExpression, d = ts.isIdentifier(i) && declOf(symbolOf(i))
+    if (d && ts.isVariableDeclaration(d) && ts.isForStatement(d.parent.parent) && d.parent.parent.condition &&
+        d.parent.parent.condition.getText().replace(/\s/g, "").startsWith(`${i.text}<${node.expression.getText()}.length`)) return false
+    let p = node.parent
+    while (ts.isParenthesizedExpression(p)) p = p.parent
+    if (ts.isBinaryExpression(p)) return [K.EqualsEqualsToken, K.EqualsEqualsEqualsToken, K.ExclamationEqualsToken,
+        K.ExclamationEqualsEqualsToken, K.AmpersandAmpersandToken, K.BarBarToken].indexOf(p.operatorToken.kind) >= 0
+    return ts.isIfStatement(p) || ts.isConditionalExpression(p) && p.condition == node || ts.isVariableDeclaration(p) ||
+        ts.isPrefixUnaryExpression(p) && p.operator == K.ExclamationToken
+}
+
 // ------------------------------------------------------------------ expressions
 let out = []            // lines of the current file
 let depth = 0
@@ -263,7 +321,8 @@ const MATH = {
     abs: "abs", max: "max", min: "min", floor: "mc_floor", ceil: "mc_ceil", random: "mc_random", sin: "mc_sin", cos: "mc_cos",
     tan: "mc_tan", exp: "mc_exp", log: "mc_log", sqrt: "mc_sqrt", pow: "mc_pow", idiv: "mc_idiv", sign: "mc_sign",
     trunc: "int", atan2: "mc_atan2", acos: "mc_acos", asin: "mc_asin", constrain: "mc_constrain",
-    randomRange: "randint", percentChance: "mc_percent_chance"
+    randomRange: "randint", percentChance: "mc_percent_chance", clamp: "mc_clamp", pickRandom: "mc_pick",
+    roundWithPrecision: "mc_round"
 }
 const BINARY = {
     [K.PlusToken]: ["+", P.ADD], [K.MinusToken]: ["-", P.ADD], [K.AsteriskToken]: ["*", P.MUL], [K.SlashToken]: ["/", P.MUL],
@@ -316,9 +375,10 @@ function binary(op, leftNode, rightNode, node) {
     if (op == K.PlusToken && (isString(leftNode) || isString(rightNode)))
         return [`${asText(leftNode)} + ${isString(rightNode) ? at(rightNode, P.MUL) : asText(rightNode)}`, P.ADD]
     if (op == K.PercentToken) {
-        if (isPositive(leftNode) && isPositive(rightNode)) return [`${at(leftNode, P.MUL)} % ${at(rightNode, P.UNARY)}`, P.MUL]
+        if (isPositive(leftNode) && isPositive(rightNode) && isNonZero(rightNode)) return [`${at(leftNode, P.MUL)} % ${at(rightNode, P.UNARY)}`, P.MUL]
         return [`mc_rem(${plain(leftNode)}, ${plain(rightNode)})`, P.ATOM]
     }
+    if (op == K.SlashToken && !isNonZero(rightNode)) return [`mc_div(${plain(leftNode)}, ${plain(rightNode)})`, P.ATOM]
     const whole = n => isInt(n) ? at(n, P.ADD) : `int(${plain(n)})`
     if (op == K.GreaterThanGreaterThanToken) return [`${whole(leftNode)} >> ${whole(rightNode)}`, P.SHIFT]
     if (op == K.LessThanLessThanToken) return [`mc_shl(${plain(leftNode)}, ${plain(rightNode)})`, P.ATOM]
@@ -369,6 +429,8 @@ function expr(node) {
         }
         case K.TaggedTemplateExpression: {
             const tag = node.tag.getText()
+            if (/^(assets\.\w+|tilemap\d*)$/.test(tag) && isAmbient(symbolOf(node.tag.name || node.tag)))
+                return [`mc_asset("${tag.replace(/^assets\.|\d+$/g, "")}", ${pyString(node.template.text.trim())})`, P.ATOM]
             if (tag != "img" && tag != "hex") return problem(node, tag)
             const text = node.template.text
             return [`${tag}("""${text.replace(/[^0-9a-zA-Z.#\s]/g, "")}""")`, P.ATOM]
@@ -400,7 +462,9 @@ function expr(node) {
             const [c, cp] = condition(node.condition)
             return [`${at(node.whenTrue, P.OR)} if ${cp < P.OR ? `(${c})` : c} else ${at(node.whenFalse, P.TERNARY)}`, P.TERNARY]
         }
-        case K.ElementAccessExpression: return [`${at(node.expression, P.ATOM)}[${index(node.argumentExpression)}]`, P.ATOM]
+        case K.ElementAccessExpression:
+            if (mayMiss(node)) return [`mc_get(${plain(node.expression)}, ${plain(node.argumentExpression)})`, P.ATOM]
+            return [`${at(node.expression, P.ATOM)}[${index(node.argumentExpression)}]`, P.ATOM]
         case K.PropertyAccessExpression: return property(node)
         case K.CallExpression: return call(node)
         case K.NewExpression: return [`${at(node.expression, P.ATOM)}(${args(node.arguments || [])})`, P.ATOM]
@@ -409,10 +473,25 @@ function expr(node) {
     return problem(node, `"${node.getText().slice(0, 40)}"`)
 }
 
+// A picture or song from MakeCode's gallery. Only the ones a game uses go into it.
+let gallery = null
+const fromGallery = new Map()
+function galleryPicture(name) {
+    if (!gallery) gallery = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(__dirname, "gallery.json.gz"))))
+    const short = name.replace(/\./g, "_")
+    fromGallery.set(short, `${short} = ${stored(gallery[name], name.startsWith("sprites.songs."))}`)
+    return short
+}
+function stored(data, isSong) {
+    data = data.replace(/[^A-Za-z0-9+/=]/g, "")
+    return isSong ? `music.createSong(mc_bytes("${data}"))` : `image.ofBuffer(mc_bytes("${data}"))`
+}
+
 function property(node) {
     if (typeOf(node.expression).flags & ts.TypeFlags.Any && node.expression.kind != K.SuperKeyword)
         return problem(node, `"${node.getText().slice(0, 40)}", because its type isn't clear`)
     const s = symbolOf(node.name), d = declOf(s)
+    if (d && d.getSourceFile().fileName == GALLERY) return [galleryPicture([...namespacePath(d), s.name].join(".")), P.ATOM]
     if (node.name.text == "length" && (isArray(node.expression) || isString(node.expression))) return [`len(${plain(node.expression)})`, P.ATOM]
     if (d && !isAmbient(s)) {
         if (ts.isEnumMember(d)) return [`${nameOf(symbolOf(d.parent.name))}_${node.name.text}`, P.ATOM]
@@ -456,11 +535,11 @@ function call(node) {
 function arrayCall(node, fn, name, a) {
     const list = at(fn.expression, P.ATOM)
     const each = (f, make) => withItem(f, make) || make("mc_item", null)
-    const test = (f, body) => body ? condition(body)[0] : `${at(f, P.ATOM)}(mc_item)`
-    const simple = f => {
-        const sig = checker.getSignaturesOfType(typeOf(f), ts.SignatureKind.Call)[0]
-        if (sig && sig.parameters.length > 1) problem(f, `"${name}" with a counter`)
-    }
+    const counts = f => { const sig = checker.getSignaturesOfType(typeOf(f), ts.SignatureKind.Call)[0]; return sig && sig.parameters.length > 1 }
+    const counted = a[0] && /^(filter|map|some|every|find)$/.test(name) && counts(a[0])
+    const items = counted ? `enumerate(${list})` : list
+    const one = v => counted ? `mc_i, ${v}` : v
+    const test = (f, body) => body ? condition(body)[0] : `${at(f, P.ATOM)}(mc_item${counted ? ", mc_i" : ""})`
     switch (name) {
         case "push": return [`${list}.append(${args(a)})`, P.ATOM]
         case "pop": return [`${list}.pop()`, P.ATOM]
@@ -477,12 +556,17 @@ function arrayCall(node, fn, name, a) {
         case "sort":
             if (!ts.isExpressionStatement(node.parent)) return problem(node, '"sort" inside a longer line')
             return [a[0] ? `${list}.sort(key=mc_compare(${plain(a[0])}))` : `${list}.sort()`, P.ATOM]
-        case "filter": simple(a[0]); return each(a[0], (v, b) => [`[${v} for ${v} in ${list} if ${test(a[0], b)}]`, P.ATOM])
-        case "map": simple(a[0]); return each(a[0], (v, b) => [`[${b ? plain(b) : test(a[0])} for ${v} in ${list}]`, P.ATOM])
-        case "some": simple(a[0]); return each(a[0], (v, b) => [`any(${test(a[0], b)} for ${v} in ${list})`, P.ATOM])
-        case "every": simple(a[0]); return each(a[0], (v, b) => [`all(${test(a[0], b)} for ${v} in ${list})`, P.ATOM])
-        case "find": simple(a[0]); return each(a[0], (v, b) => [`next((${v} for ${v} in ${list} if ${test(a[0], b)}), None)`, P.ATOM])
-        case "forEach": simple(a[0]); return [`mc_each(${list}, ${plain(a[0])})`, P.ATOM]
+        case "filter": return each(a[0], (v, b) => [`[${v} for ${one(v)} in ${items} if ${test(a[0], b)}]`, P.ATOM])
+        case "map": return each(a[0], (v, b) => [`[${b ? plain(b) : test(a[0])} for ${one(v)} in ${items}]`, P.ATOM])
+        case "some": return each(a[0], (v, b) => [`any(${test(a[0], b)} for ${one(v)} in ${items})`, P.ATOM])
+        case "every": return each(a[0], (v, b) => [`all(${test(a[0], b)} for ${one(v)} in ${items})`, P.ATOM])
+        case "find": return each(a[0], (v, b) => [`next((${v} for ${one(v)} in ${items} if ${test(a[0], b)}), None)`, P.ATOM])
+        case "forEach": return [`mc_each(${list}, ${plain(a[0])}${counts(a[0]) ? ", True" : ""})`, P.ATOM]
+        case "reduce": return [`mc_reduce(${list}, ${plain(a[0])}, ${plain(a[1])}${checker.getSignaturesOfType(typeOf(a[0]), ts.SignatureKind.Call)[0].parameters.length > 2 ? ", True" : ""})`, P.ATOM]
+        case "fill": return [`mc_fill(${list}, ${args(a)})`, P.ATOM]
+        case "get": return [`mc_get(${list}, ${args(a)})`, P.ATOM]
+        case "set": return [`mc_set(${list}, ${args(a)})`, P.ATOM]
+        case "_pickRandom": return [`mc_pick(${list})`, P.ATOM]
     }
     return problem(node, `"${name}" on a list`)
 }
@@ -610,7 +694,9 @@ function sideComment(node, start) {
 }
 
 function block(statements) {
-    for (const s of statements) statement(s)
+    // A function can be used above the place where it is written.
+    for (const s of statements) if (ts.isFunctionDeclaration(s)) statement(s)
+    for (const s of statements) if (!ts.isFunctionDeclaration(s)) statement(s)
 }
 function body(node) {
     depth++
@@ -633,6 +719,12 @@ function change(node) {     // an assignment, ++ or --
     }
     const op = node.operatorToken.kind
     if (op == K.EqualsToken) {
+        // a list grows if something is put past its end
+        if (ts.isElementAccessExpression(node.left) && isArray(node.left.expression) && !isAssignment(node.right)) {
+            const isCallback = ts.isArrowFunction(node.right) || ts.isFunctionExpression(node.right)
+            emit(`mc_set(${plain(node.left.expression)}, ${plain(node.left.argumentExpression)}, ${isCallback ? functionValue(node.right)[0] : plain(node.right)})`)
+            return
+        }
         if (ts.isPropertyAccessExpression(node.left) && node.left.name.text == "length") {
             emit(`del ${at(node.left.expression, P.ATOM)}[${plain(node.right)}:]`)
             return
@@ -649,13 +741,20 @@ function change(node) {     // an assignment, ++ or --
     const plainOp = COMPOUND[op]
     if (!plainOp) { problem(node, `"${node.getText().slice(0, 40)}"`); return }
     if (plainOp == K.PlusToken && isString(node.left)) emit(`${target(node.left)} += ${isString(node.right) ? plain(node.right) : asText(node.right)}`)
-    else if (BINARY[plainOp]) emit(`${target(node.left)} ${BINARY[plainOp][0]}= ${plain(node.right)}`)
+    else if (BINARY[plainOp] && !(plainOp == K.SlashToken && !isNonZero(node.right))) emit(`${target(node.left)} ${BINARY[plainOp][0]}= ${plain(node.right)}`)
     else emit(`${target(node.left)} = ${binary(plainOp, node.left, node.right, node)[0]}`)
 }
 
 function variable(d) {
     if (!ts.isIdentifier(d.name)) { problem(d, "this kind of variable"); return }
     const name = nameOf(symbolOf(d.name))
+    const kept = d.initializer && /^(image\.ofBuffer|music\.createSong)\(hex`\s*`\)$/.exec(d.initializer.getText())
+    if (kept) {     // the pixels are in a .jres file
+        const id = [...namespacePath(d), d.name.text].join(".")
+        if (pictures.has(id)) emit(`${name} = ${stored(pictures.get(id), kept[1] == "music.createSong")}`)
+        else problem(d, `${id}, a picture missing from the project`)
+        return
+    }
     if (d.initializer && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer))) functionValue(d.initializer, name)
     else emit(`${name} = ${d.initializer ? plain(d.initializer) : "None"}`)
 }
@@ -966,6 +1065,7 @@ function emitFile(file) {
 }
 
 const results = files.map(f => [f.fileName.replace(/\.ts$/, ".py"), emitFile(f)])
+if (fromGallery.size) results.unshift(["_gallery.py", "# From MakeCode Arcade's gallery\n" + [...fromGallery.values()].join("\n") + "\n"])
 if (problems.length) finish({ problems })
 fs.mkdirSync(outDir, { recursive: true })
 for (const [name, text] of results) fs.writeFileSync(path.join(outDir, name), text)

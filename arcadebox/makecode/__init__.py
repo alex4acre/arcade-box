@@ -65,7 +65,7 @@ def typescript():
 
 def converter_version():
     """Changes when the converter does, so installed games get converted again."""
-    parts = [(HERE / name).read_bytes() for name in ("convert.js", "api.d.ts")]
+    parts = [(HERE / name).read_bytes() for name in ("convert.js", "api.d.ts", "gallery.d.ts", "gallery.json.gz")]
     return hashlib.sha256(b"".join(parts)).hexdigest()[:16]
 
 

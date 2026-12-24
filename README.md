@@ -137,12 +137,20 @@ A, B, the arrows and saves work as in MakeCode, and the Python it makes is in
 the installed game's `_pygame` folder if you want to read it.
 
 Not everything in MakeCode is covered. If a game uses something that isn't,
-the install stops and names it, with the file and line. Known gaps: pictures
-and maps from the asset editor (`assets.image`), animations, extensions and
-the Multiplayer blocks (`mp`). Two players work with the **player 2** blocks in
-Controller and Info (`controller.player2`, `info.player2`). `startEffect` does nothing, and sound effects are close to
-MakeCode's, not identical. `arcadebox/makecode/api.d.ts` lists what works. To
-add something, declare it there and write it in `arcadebox/sdk/makecode.py`.
+the install stops and names it, with the file and line.
+
+- **Works:** pictures, tiles, maps, animations and songs from the asset editor,
+  the built-in gallery, effects, movement along a path, and the color maps of
+  older games. Two players work with the **player 2** blocks in Controller and
+  Info (`controller.player2`, `info.player2`).
+- **Known gaps:** extensions (many games on GitHub use them), the Multiplayer
+  blocks (`mp`), `game.askForNumber`, `game.askForString` and `game.pushScene`.
+- Sounds are close to MakeCode's, not identical.
+
+`arcadebox/makecode/api.d.ts` lists what works. To add something, declare it
+there and write it in `arcadebox/sdk/makecode.py`. The gallery's pictures and
+songs are Microsoft's (MIT License, see `arcadebox/sdk/LICENSE-MAKECODE.txt`).
+`arcadebox/makecode/make_gallery.py` collects them.
 
 MakeCode has no X, Y, L or R. A game can still use them on Arcade Box by adding
 this. In MakeCode it does nothing, and Arcade Box fills it in. Player 1 is 0.

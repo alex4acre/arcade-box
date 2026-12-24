@@ -8,6 +8,7 @@ for places where TypeScript and Python count or compare differently.
 The drawing rules (circles, lines, text) follow pxt-common-packages, Copyright
 (c) Microsoft Corporation, MIT License. See LICENSE-MAKECODE.txt.
 """
+import base64
 import functools
 import json
 import math
@@ -63,14 +64,31 @@ def mc_constrain(x, low, high):
     return max(low, min(high, x))
 
 
+def mc_clamp(low, high, x):
+    return max(low, min(high, x))
+
+
+def mc_round(x, digits):
+    scale = 10 ** max(0, int(digits))
+    return math.floor(x * scale + 0.5) / scale
+
+
+def mc_div(a, b):
+    if b:
+        return a / b
+    return math.nan if a == 0 or a != a else math.copysign(math.inf, a)
+
+
 def mc_idiv(a, b):
-    return int(a / b)
+    return int(a / b) if b else 0
 
 
 def mc_rem(a, b):
     """% in TypeScript keeps the sign of the first number."""
     if a >= 0 and b > 0:
         return a % b
+    if b == 0:
+        return math.nan
     result = math.fmod(a, b)
     return int(result) if isinstance(a, int) and isinstance(b, int) else result
 
@@ -106,7 +124,9 @@ def mc_str(x):
     if isinstance(x, bool):
         return "true" if x else "false"
     if isinstance(x, float):
-        return str(int(x)) if x.is_integer() else repr(x)
+        if x.is_integer():
+            return str(int(x))
+        return "NaN" if x != x else repr(x).replace("inf", "Infinity")
     return str(x)
 
 
@@ -147,9 +167,43 @@ def mc_join(items, separator):
     return separator.join(mc_str(i) for i in items)
 
 
-def mc_each(items, use):
-    for item in list(items):
-        use(item)
+def mc_each(items, use, counted=False):
+    for i, item in enumerate(list(items)):
+        use(item, i) if counted else use(item)
+
+
+def mc_reduce(items, combine, total, counted=False):
+    for i, item in enumerate(items):
+        total = combine(total, item, i) if counted else combine(total, item)
+    return total
+
+
+def mc_fill(items, value, start=0, end=None):
+    end = len(items) if end is None else int(end)
+    items[int(start):end] = [value] * (end - int(start))
+    return items
+
+
+def mc_get(items, i):
+    if i != i or items is None:
+        return None
+    return items[int(i)] if 0 <= i < len(items) else None
+
+
+def mc_set(items, i, value):
+    i = int(i)
+    if i >= len(items):
+        items.extend([None] * (i + 1 - len(items)))
+    if i >= 0:
+        items[i] = value
+
+
+def mc_pick(items):
+    return random.choice(items) if items else None
+
+
+def mc_bytes(text):
+    return base64.b64decode(text)
 
 
 def mc_compare(compare):
@@ -167,6 +221,12 @@ def mc_percent_chance(percent):
 def randint(low, high):
     low, high = int(low), int(high)
     return random.randint(min(low, high), max(low, high))
+
+
+class console:
+    @staticmethod
+    def log(*what):
+        print(*map(mc_str, what))
 
 
 def parseColor(text):
@@ -202,7 +262,17 @@ class Image:
         self.changed()
 
     def changed(self):
-        self._mask = self._box = None
+        self._mask = self._box = self._pixels = None
+
+    def pixels(self):
+        if self._pixels is None:
+            self._pixels = pygame.image.tostring(self.surface, "P") if self.width and self.height else b""
+        return self._pixels
+
+    def equals(self, other):
+        """Tiles count as the same when they look the same."""
+        return self is other or (other is not None and (self.width, self.height) == (other.width, other.height)
+                                 and self.pixels() == other.pixels())
 
     def mask(self):
         if self._mask is None:
@@ -232,7 +302,7 @@ class Image:
     def fillRect(self, x, y, w, h, c):
         if w >= 1 and h >= 1:
             self.surface.fill(c, (int(x), int(y), int(w), int(h)))
-            self._mask = self._box = None
+            self._mask = self._box = self._pixels = None
 
     def drawRect(self, x, y, w, h, c):
         if w <= 0 or h <= 0:
@@ -244,7 +314,7 @@ class Image:
 
     def setPixel(self, x, y, c):
         self.surface.set_at((int(x), int(y)), c)
-        self._mask = self._box = None
+        self._mask = self._box = self._pixels = None
 
     def getPixel(self, x, y):
         x, y = int(x), int(y)
@@ -252,7 +322,7 @@ class Image:
 
     def drawTransparentImage(self, other, x, y):
         self.surface.blit(other.surface, (int(x), int(y)))
-        self._mask = self._box = None
+        self._mask = self._box = self._pixels = None
 
     def drawImage(self, other, x, y):
         self.surface.fill(0, (int(x), int(y), other.width, other.height))
@@ -276,6 +346,18 @@ class Image:
         if size[0] and size[1]:
             pixels = pygame.image.tostring(self.surface, "P").translate(table)
             self._replace(pygame.image.fromstring(pixels, size, "P"))
+
+    def rotated(self, degrees):
+        turned = self.clone()
+        if degrees % 90 == 0:       # as in MakeCode, only quarter turns
+            surface = pygame.transform.rotate(self.surface, -degrees)
+            turned = Image(*surface.get_size(), surface)
+        return turned
+
+    def scroll(self, dx, dy):
+        before = self.clone()
+        self.fill(0)
+        self.drawTransparentImage(before, dx, dy)
 
     def drawLine(self, x0, y0, x1, y1, c):
         x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
@@ -380,9 +462,39 @@ class image:
     font8 = Font("font8", makecode_font.FONT8, 8)
     font5 = Font("font5", makecode_font.FONT5, 5)
 
+    class Dimension:
+        Width, Height = 0, 1
+
     @staticmethod
     def create(w, h):
         return Image(w, h)
+
+    @staticmethod
+    def getDimension(picture, dimension):
+        return picture.height if dimension else picture.width
+
+    @staticmethod
+    def screenImage():
+        return screen
+
+    @staticmethod
+    def ofBuffer(data):
+        """MakeCode's own format: columns of pixels, two in each byte."""
+        if data[:1] == b"\x87" and data[1] == 4:
+            width, height, start = data[2] | data[3] << 8, data[4] | data[5] << 8, 8
+        elif data[:1] == b"\xe4":
+            width, height, start = data[1], data[2], 4
+        else:
+            raise ValueError("this picture is in a format Arcade Box doesn't know")
+        column = (height + 7) // 8 * 8
+        packed = data[start:start + width * column // 2]
+        pixels = bytearray(len(packed) * 2)
+        pixels[0::2] = packed.translate(_LOW)
+        pixels[1::2] = packed.translate(_HIGH)
+        if not width or not height or len(pixels) < width * column:
+            return Image(width, height)
+        rows = b"".join(pixels[y::column] for y in range(height))
+        return Image(width, height, pygame.image.fromstring(rows, (width, height), "P"))
 
     @staticmethod
     def scaledFont(font, size):
@@ -394,7 +506,11 @@ class image:
         return image.scaledFont(font, 2)
 
 
-def img(text):
+_LOW, _HIGH = bytes(i & 15 for i in range(256)), bytes(i >> 4 for i in range(256))
+
+
+@functools.lru_cache(maxsize=512)
+def _read_picture(text):
     rows = [r for r in ("".join(line.split()) for line in text.splitlines()) if r]
     width = max(map(len, rows), default=0)
     if not width:
@@ -406,8 +522,38 @@ def img(text):
     return Image(width, len(rows), pygame.image.fromstring(pixels, (width, len(rows)), "P"))
 
 
+def img(text):
+    # Games often have these in code that runs over and over.
+    return _read_picture(text).clone()
+
+
 def hex(text):
     return bytes.fromhex("".join(text.split()))
+
+
+class helpers:
+    """What the asset editor's files use."""
+
+    @staticmethod
+    def stringTrim(text):
+        return text.strip()
+
+    @staticmethod
+    def _registerFactory(kind, find):
+        rt.factories.setdefault(kind, []).append(find)
+
+    @staticmethod
+    def registerTilemapFactory(find):
+        helpers._registerFactory("tilemap", find)
+
+
+def mc_asset(kind, name):
+    """assets.image`name` and the others"""
+    for find in rt.factories.get(kind, []):
+        found = find(name)
+        if found is not None:
+            return found
+    raise ValueError(f"this game has no {kind} called {name!r}")
 
 
 # ------------------------------------------------------------ running things at once
@@ -488,6 +634,18 @@ class _Runtime:
         self.map = None
         self.score, self.life, self.countdown = None, None, None
         self.show_score = self.show_life = True
+        self.factories = {}     # finds things made in the asset editor
+        self.animations, self.actions = [], []
+        self.sources, self.screen_effects = [], {}
+        self.followers = []     # [sprite, target, speed, turn rate]
+        self.wall_hits, self.color_hits, self.tile_colors = [], [], {}
+        self.shake = None       # (started, ms, size)
+        self.on_score = []
+        self.show_countdown = True
+        self.tempo = 120
+        self.dialog_frame = self.dialog_cursor = None
+        self.dialog_color = 15
+        self.over_sounds = {}
         self.others = []        # the scores of players 2 to 4
         self.life_zero = self.countdown_end = None
         self.over_messages = {}
@@ -586,6 +744,7 @@ class _Button:
         self.handlers = {0: [], 1: [], 2: []}
         self.down = False
         self.repeat_at = 0
+        self.repeatDelay = self.repeatInterval = None
 
     def isPressed(self):
         return self.down
@@ -593,17 +752,30 @@ class _Button:
     def onEvent(self, event, handler):
         self.handlers[event] = [handler]
 
+    def addEventListener(self, event, handler):
+        self.handlers[event].append(handler)
+
+    def pauseUntil(self, event):
+        happened = []
+
+        def note():
+            happened.append(True)
+        self.handlers[event].append(note)
+        pauseUntil(lambda: happened)
+        if note in self.handlers[event]:
+            self.handlers[event].remove(note)
+
     def update(self, down, events):
         changed, self.down = down != self.down, down
         now = _clock()
         if changed:
-            self.repeat_at = now + 0.5
+            self.repeat_at = now + (controller.repeat[0] if self.repeatDelay is None else self.repeatDelay) / 1000
         if not events:
             return
         if changed:
             fired = self.handlers[0 if down else 1]
         elif down and now >= self.repeat_at:
-            self.repeat_at = now + 0.05
+            self.repeat_at = now + (controller.repeat[1] if self.repeatInterval is None else self.repeatInterval) / 1000
             fired = self.handlers[2]
         else:
             return
@@ -623,14 +795,21 @@ class _Controller:
         self.left, self.right, self.menu = _Button("left"), _Button("right"), _Button("menu")
         self.buttons = [self.left, self.up, self.right, self.down, self.A, self.B, self.menu]
         self.moving = []        # [sprite, vx, vy, was moving]
+        self.anyButton = _Button("any")
+        self.repeat = (500, 50)
 
     def clear(self):
-        for button in self.buttons:
+        for button in self.buttons + [self.anyButton]:
             button.handlers = {0: [], 1: [], 2: []}
+            button.repeatDelay = button.repeatInterval = None
+        self.repeat = (500, 50)
         self.moving = []
 
     def isPressed(self, button):
         return self.buttons[button - 1].down
+
+    def setRepeatDefault(self, delay, interval):
+        self.repeat = (delay, interval)
 
     def onButtonEvent(self, button, event, handler):
         self.buttons[button - 1].onEvent(event, handler)
@@ -678,6 +857,23 @@ controller.player1, controller.player2, controller.player3, controller.player4 =
 class SpriteFlag:
     Ghost, RelativeToCamera, Invisible = "ghost", "relative", "invisible"
     AutoDestroy, StayInScreen, BounceOnWall, GhostThroughWalls = "auto", "stay", "bounce", "through"
+    GhostThroughSprites, GhostThroughTiles, DestroyOnWall, ShowPhysics = "ghost sprites", "ghost tiles", "breaks", "physics"
+
+
+class CollisionDirection:
+    Left, Top, Right, Bottom = range(4)
+
+
+class TileDirection:
+    Left, Top, Right, Bottom, Center = range(5)
+
+
+_BESIDE = ((-1, 0), (0, -1), (1, 0), (0, 1), (0, 0))      # what each direction means
+
+
+class ScaleAnchor:
+    Middle, Top, Left, Right, Bottom = 0, 1, 2, 4, 8
+    TopLeft, TopRight, BottomLeft, BottomRight = 3, 5, 10, 12
 
 
 class SpriteKind:
@@ -694,16 +890,78 @@ class Sprite:
         self.image = picture
         self._kind = kind
         self.x, self.y = W / 2, H / 2
-        self.vx = self.vy = self.ax = self.ay = 0
+        self.vx = self.vy = self.ax = self.ay = self.fx = self.fy = 0
         self.z, self.order = 0, rt.next_order()
+        self.id = self.order
         self.lifespan = None
-        self.scale, self.rotationDegrees = 1, 0
+        self.sx = self.sy = 1
+        self.rotationDegrees = 0
         self.flags = set()
-        self.gone = False
+        self.gone = self.leaving = False    # leaving: destroyed, but still showing its effect
+        self.touching = {}      # the walls it is against: {direction: color of the tile}
+        self.when_destroyed = None
+        self.action = -1        # for the older animations
         self.saying = None      # (text, started, ends, animated, color, box)
 
-    width = property(lambda self: self.image.width * self.scale)
-    height = property(lambda self: self.image.height * self.scale)
+    width = property(lambda self: self.image.width * self.sx)
+    height = property(lambda self: self.image.height * self.sy)
+
+    @property
+    def scale(self):
+        return max(self.sx, self.sy)
+
+    @scale.setter
+    def scale(self, size):
+        self.sx = self.sy = size
+
+    @property
+    def rotation(self):
+        return math.radians(self.rotationDegrees)
+
+    @rotation.setter
+    def rotation(self, radians):
+        self.rotationDegrees = math.degrees(radians)
+
+    def setScale(self, size, anchor=0):
+        """Change the size, keeping one side or corner where it is."""
+        left, right, top, bottom = self.left, self.right, self.top, self.bottom
+        self.scale = size
+        if anchor & ScaleAnchor.Left:
+            self.left = left
+        elif anchor & ScaleAnchor.Right:
+            self.right = right
+        if anchor & ScaleAnchor.Top:
+            self.top = top
+        elif anchor & ScaleAnchor.Bottom:
+            self.bottom = bottom
+
+    def changeScale(self, by, anchor=0):
+        self.setScale(self.scale + by, anchor)
+
+    def follow(self, target, speed=100, turn_rate=400):
+        if target is self:
+            return
+        found = [f for f in rt.followers if f[0] is self]
+        rt.followers = [f for f in rt.followers if f[0] is not self]
+        if target and speed:
+            rt.followers.append([self, target, speed, turn_rate])
+        elif found:
+            self.vx = self.vy = 0
+
+    def unfollow(self):
+        self.follow(None)
+
+    def isHittingTile(self, direction):
+        return direction in self.touching
+
+    def tileKindAt(self, direction, tile):
+        if not rt.map:
+            return False
+        where, (x, y) = self.tilemapLocation(), _BESIDE[direction]
+        return tiles.tileAtLocationEquals(_Location(where.column + x, where.row + y), tile)
+
+    def onDestroyed(self, handler):
+        self.when_destroyed = handler
 
     @property
     def left(self):
@@ -762,7 +1020,7 @@ class Sprite:
         self.setFlag(SpriteFlag.BounceOnWall, on)
 
     def startEffect(self, effect, ms=None):
-        pass
+        effect.start(self, ms)
 
     def sayText(self, text, ms=None, animated=False, color=15, box=1):
         if text is None or text == "":
@@ -781,26 +1039,37 @@ class Sprite:
     def hitbox(self):
         """(left, top, width, height) of what you can touch"""
         box = self.image.box()
-        return (self.left + box.x * self.scale, self.top + box.y * self.scale, box.w * self.scale, box.h * self.scale)
+        return (self.left + box.x * self.sx, self.top + box.y * self.sy, box.w * self.sx, box.h * self.sy)
 
     def overlapsWith(self, other):
-        if other is self or self.gone or other.gone or "ghost" in self.flags or "ghost" in other.flags:
+        if other is self or self.gone or other.gone or self.leaving or other.leaving:
+            return False
+        if self.flags & _NO_OVERLAP or other.flags & _NO_OVERLAP:
             return False
         ax, ay, aw, ah = self.hitbox()
         bx, by, bw, bh = other.hitbox()
         if ax >= bx + bw or bx >= ax + aw or ay >= by + bh or by >= ay + ah:
             return False
-        if self.scale != 1 or other.scale != 1:
+        if self.sx != 1 or self.sy != 1 or other.sx != 1 or other.sy != 1:
             return True
         offset = (math.floor(other.left) - math.floor(self.left), math.floor(other.top) - math.floor(self.top))
         return self.image.mask().overlap(other.image.mask(), offset) is not None
 
-    def destroy(self):
-        if self.gone:
+    def destroy(self, effect=None, ms=None):
+        if self.gone or self.leaving:
             return
+        if effect:
+            self.leaving = True
+            effect.destroy(self, ms)
+        else:
+            self.remove()
+
+    def remove(self):
         self.gone = True
         if self in rt.sprites:
             rt.sprites.remove(self)
+        if self.when_destroyed:
+            self.when_destroyed()
         for kind, handler in list(rt.destroyed):
             if kind == self._kind:
                 handler(self)
@@ -811,7 +1080,7 @@ class Sprite:
         relative = "relative" in self.flags
         cam_x, cam_y = (0, 0) if relative else (rt.camera.x, rt.camera.y)
         surface, x, y = self.image.surface, self.left, self.top
-        if self.scale != 1 or self.rotationDegrees:
+        if self.sx != 1 or self.sy != 1 or self.rotationDegrees:
             size = (max(1, int(self.width)), max(1, int(self.height)))
             surface = pygame.transform.scale(surface, size)
             if self.rotationDegrees:
@@ -844,6 +1113,11 @@ class Sprite:
             target.print(line, left + 1, top + 1 + i * 10, color)
 
 
+_NO_OVERLAP = {"ghost", "ghost sprites"}
+_NO_WALLS = {"ghost", "through", "relative"}
+_NO_TILES = {"ghost", "ghost tiles", "relative"}
+
+
 class sprites:
     @staticmethod
     def create(picture, kind=0):
@@ -856,21 +1130,25 @@ class sprites:
 
     @staticmethod
     def createProjectileFromSprite(picture, source, vx, vy):
-        s = sprites.create(picture, SpriteKind.Projectile)
-        s.setPosition(source.x, source.y)
-        s.setVelocity(vx, vy)
-        s.setFlag(SpriteFlag.AutoDestroy, True)
-        return s
+        return sprites.createProjectile(picture, vx, vy, SpriteKind.Projectile, source)
 
     @staticmethod
     def createProjectileFromSide(picture, vx, vy):
-        s = sprites.create(picture, SpriteKind.Projectile)
+        return sprites.createProjectile(picture, vx, vy)
+
+    @staticmethod
+    def createProjectile(picture, vx, vy, kind=None, source=None):
+        s = sprites.create(picture, kind or SpriteKind.Projectile)
         s.setVelocity(vx, vy)
         s.setFlag(SpriteFlag.AutoDestroy, True)
-        if vx:
-            s.x = rt.camera.x + (0 if vx > 0 else W)
-        if vy:
-            s.y = rt.camera.y + (0 if vy > 0 else H)
+        s.setFlag(SpriteFlag.DestroyOnWall, True)
+        if source:
+            s.setPosition(source.x, source.y)
+            return s
+        # In a map it starts just inside the screen, or it could start in a wall.
+        x, y = (-(s.width // 2), -(s.height // 2)) if rt.map else (s.width // 2 - 1, s.height // 2 - 1)
+        s.x = rt.camera.x + (W + x if vx < 0 else -x if vx > 0 else 0)
+        s.y = rt.camera.y + (H + y if vy < 0 else -y if vy > 0 else 0)
         return s
 
     @staticmethod
@@ -878,13 +1156,13 @@ class sprites:
         return [s for s in rt.sprites if s._kind == kind]
 
     @staticmethod
-    def destroy(s):
-        s.destroy()
+    def destroy(s, effect=None, ms=None):
+        s.destroy(effect, ms)
 
     @staticmethod
-    def destroyAllSpritesOfKind(kind):
+    def destroyAllSpritesOfKind(kind, effect=None, ms=None):
         for s in sprites.allOfKind(kind):
-            s.destroy()
+            s.destroy(effect, ms)
 
     @staticmethod
     def onOverlap(a, b, handler):
@@ -913,17 +1191,54 @@ def _run_once(key, body):
     _start(run)
 
 
+def _slow(v, friction, dt):
+    """Friction brings a speed toward 0."""
+    change = abs(friction) * dt
+    return max(0, v - change) if v > 0 else min(0, v + change)
+
+
+def _faster(s, dt):
+    """Work out new speeds, and how far to go in this frame."""
+    vx, vy = (max(-500, min(500, v)) for v in (s.vx, s.vy))
+    s.vx = s.vx + s.ax * dt if s.ax else _slow(s.vx, s.fx, dt) if s.fx else s.vx
+    s.vy = s.vy + s.ay * dt if s.ay else _slow(s.vy, s.fy, dt) if s.fy else s.vy
+    s.vx, s.vy = (max(-500, min(500, v)) for v in (s.vx, s.vy))
+    return (vx + s.vx) / 2 * dt, (vy + s.vy) / 2 * dt
+
+
+def _follow(dt):
+    for f in list(rt.followers):
+        s, target, speed, turn_rate = f
+        if s.gone or target.gone:
+            s.vx = s.vy = 0
+            rt.followers.remove(f)
+            continue
+        dx, dy = target.x - s.x, target.y - s.y
+        if abs(dx) < 2 and abs(dy) < 2:
+            s.x, s.y, s.vx, s.vy = target.x, target.y, 0, 0
+            continue
+        most, angle = dt * turn_rate * speed / 50, math.atan2(dy, dx)
+        s.vx += mc_clamp(-most, most, math.cos(angle) * speed - s.vx)
+        s.vy += mc_clamp(-most, most, math.sin(angle) * speed - s.vy)
+
+
 def _move_sprites(dt):
+    _follow(dt)
     for s in list(rt.sprites):
-        s.vx += s.ax * dt
-        s.vy += s.ay * dt
-        _slide(s, s.vx * dt, s.vy * dt)
+        if s.gone:
+            continue
+        dx, dy = _faster(s, dt)
+        if s.vx or s.vy:
+            s.touching = {}
+        _slide(s, dx, dy)
+        if s.gone:
+            continue
         if s.lifespan is not None:
             s.lifespan -= dt * 1000
             if s.lifespan <= 0:
-                s.destroy()
+                s.remove()
                 continue
-        if "stay" in s.flags or "bounce" in s.flags:
+        if "stay" in s.flags or ("bounce" in s.flags and not rt.map):
             _keep_in(s)
         if "auto" in s.flags:
             x, y = s.x - rt.camera.x, s.y - rt.camera.y
@@ -934,11 +1249,23 @@ def _move_sprites(dt):
             for b in sprites.allOfKind(b_kind):
                 if a.overlapsWith(b):
                     _run_once((handler, a, b), functools.partial(_if_there, handler, a, b))
-    for kind, tile, handler in list(rt.tile_overlaps):
-        for s in sprites.allOfKind(kind):
-            where = s.tilemapLocation()
-            if tiles.tileAtLocationEquals(where, tile):
-                _run_once((handler, s), functools.partial(handler, s, where))
+    if rt.tile_overlaps and rt.map:
+        for s in list(rt.sprites):
+            handlers = [(tile, handler) for kind, tile, handler in rt.tile_overlaps if kind == s._kind]
+            if not handlers or s.leaving or s.flags & _NO_TILES:
+                continue
+            for column, row in rt.map.under(s.hitbox()):
+                if rt.map.is_wall(column, row) and "through" not in s.flags:
+                    continue
+                here = rt.map.tile(column, row)
+                for tile, handler in handlers:
+                    if here and tile.equals(here):
+                        _run_once((handler, s, column, row), functools.partial(_if_still, handler, s, _Location(column, row)))
+
+
+def _if_still(handler, s, where):
+    if not s.gone:
+        handler(s, where)
 
 
 def _if_there(handler, a, b):
@@ -947,48 +1274,84 @@ def _if_there(handler, a, b):
 
 
 def _keep_in(s):
-    w, h = (rt.map.columns * rt.map.size, rt.map.rows * rt.map.size) if rt.map else (W, H)
     bounce = "bounce" in s.flags
-    if s.left < 0 or s.right > w:
-        s.x = max(s.width / 2, min(w - s.width / 2, s.x))
+    x, y, w, h = s.hitbox()
+    x, y = x - rt.camera.x, y - rt.camera.y
+    if x < 0 or x + w > W:
+        s.x -= x if x < 0 else x + w - W
         s.vx = -s.vx if bounce else s.vx
-    if s.top < 0 or s.bottom > h:
-        s.y = max(s.height / 2, min(h - s.height / 2, s.y))
+    if y < 0 or y + h > H:
+        s.y -= y if y < 0 else y + h - H
         s.vy = -s.vy if bounce else s.vy
 
 
 def _slide(s, dx, dy):
     """Move a sprite, stopping at walls."""
-    if not rt.map or "ghost" in s.flags or "through" in s.flags:
+    # A sprite that is put inside a wall can get out of it, as in MakeCode.
+    if not rt.map or s.flags & _NO_WALLS or rt.map.wall_in(s.hitbox()):
         s.x += dx
         s.y += dy
         return
     steps = max(1, math.ceil(max(abs(dx), abs(dy)) / 4))
+    going = {"x": dx / steps, "y": dy / steps}
     for _ in range(steps):
-        for axis, move in (("x", dx / steps), ("y", dy / steps)):
+        for axis in ("x", "y"):
+            move = going[axis]
             if not move:
                 continue
             before = getattr(s, axis)
             setattr(s, axis, before + move)
-            hit = rt.map.wall_in(s.hitbox())
-            if not hit:
+            hits = rt.map.walls_in(s.hitbox())
+            if not hits:
                 continue
             # line up with the wall
             left, top, w, h = s.hitbox()
             size = rt.map.size
-            near, length, tile = (left, w, hit[0]) if axis == "x" else (top, h, hit[1])
+            near, length, tile = (left, w, hits[0][0]) if axis == "x" else (top, h, hits[0][1])
             shift = tile * size - (near + length) if move > 0 else (tile + 1) * size - near
-            setattr(s, axis, before + move + shift)
+            place = before + move + shift
+            exact = math.floor(place * 256 + 0.5) / 256     # or it could be at 31.999999999999996
+            setattr(s, axis, exact if abs(exact - place) < 1e-6 else place)
             if rt.map.wall_in(s.hitbox()):
                 setattr(s, axis, before)
             speed = "v" + axis
-            setattr(s, speed, -getattr(s, speed) if "bounce" in s.flags else 0)
+            v = getattr(s, speed)
+            _hit_walls(s, (0 if axis == "x" else 1) + (2 if move > 0 else 0), hits)
+            if "breaks" in s.flags:
+                s.destroy()
+            if s.gone:
+                return
+            if getattr(s, speed) != v:      # the game chose a new speed
+                if (getattr(s, speed) > 0) == (move > 0):
+                    going[axis] = 0
+                else:
+                    going[axis] = -move
+            elif "bounce" in s.flags:
+                setattr(s, speed, -v)
+                going[axis] = -move
+            else:
+                setattr(s, speed, 0)
+                going[axis] = 0
+
+
+def _hit_walls(s, direction, hits):
+    """Tell the game about each kind of wall tile that a sprite hit."""
+    s.touching[direction] = rt.map.index(*hits[0])
+    if not rt.wall_hits and not rt.color_hits:
+        return
+    for index, (column, row) in {rt.map.index(*hit): hit for hit in reversed(hits)}.items():
+        for kind, color, handler in list(rt.color_hits):
+            if kind == s._kind and color == index:
+                handler(s)
+        for kind, handler in list(rt.wall_hits):
+            if kind == s._kind:
+                handler(s, _Location(column, row))
 
 
 # ------------------------------------------------------------ maps
 
 class TileScale:
-    Eight, Sixteen, ThirtyTwo = 8, 16, 32
+    Four, Eight, Sixteen, ThirtyTwo = 4, 8, 16, 32
 
 
 class _Location:
@@ -1003,6 +1366,26 @@ class _Location:
     def y(self):
         return (self.row + 0.5) * (rt.map.size if rt.map else 16)
 
+    left = property(lambda self: self.column * rt.map.size)
+    top = property(lambda self: self.row * rt.map.size)
+    right = property(lambda self: self.left + rt.map.size)
+    bottom = property(lambda self: self.top + rt.map.size)
+    col = property(lambda self: self.column)
+    tileSet = property(lambda self: rt.map.index(self.column, self.row))
+
+    def isWall(self):
+        return rt.map.is_wall(self.column, self.row)
+
+    def getImage(self):
+        return rt.map.tile(self.column, self.row)
+
+    def getNeighboringLocation(self, direction):
+        x, y = _BESIDE[direction]
+        return _Location(self.column + x, self.row + y)
+
+    def place(self, s):
+        s.setPosition(self.x, self.y)
+
 
 class _Tilemap:
     def __init__(self, data, walls, pictures, size):
@@ -1011,6 +1394,34 @@ class _Tilemap:
         self.cells = bytearray(data[4:4 + self.columns * self.rows])
         self.walls, self.tiles, self.size = walls, list(pictures), size
         self.picture = None
+
+    width = property(lambda self: self.columns)
+    height = property(lambda self: self.rows)
+
+    def tile(self, column, row):
+        """The picture at a place in the map"""
+        i = self.index(column, row)
+        return self.tiles[i] if i < len(self.tiles) else None
+
+    def kind(self, picture):
+        """The number of a tile in this map, which is added if it's new."""
+        for i, tile in enumerate(self.tiles):
+            if tile.equals(picture):
+                return i
+        if len(self.tiles) > 255:
+            return -1
+        self.tiles.append(picture)
+        return len(self.tiles) - 1
+
+    def places(self, i):
+        return [_Location(c, r) for c in range(self.columns) for r in range(self.rows) if self.index(c, r) == i]
+
+    def put(self, column, row, i):
+        if 0 <= column < self.columns and 0 <= row < self.rows and i >= 0:
+            self.cells[row * self.columns + column] = i
+            if self.picture:
+                self.picture.fillRect(column * self.size, row * self.size, self.size, self.size, 0)
+                self.paint(column, row)
 
     def index(self, column, row):
         inside = 0 <= column < self.columns and 0 <= row < self.rows
@@ -1021,16 +1432,21 @@ class _Tilemap:
             return True
         return self.walls.getPixel(column, row) != 0
 
-    def wall_in(self, box):
+    def under(self, box):
+        """The tiles that a box covers"""
         left, top, w, h = box
         if w <= 0 or h <= 0:
-            return None
-        edge = 1e-6     # touching a wall isn't being inside it
-        for row in range(math.floor((top + edge) / self.size), math.floor((top + h - edge) / self.size) + 1):
-            for column in range(math.floor((left + edge) / self.size), math.floor((left + w - edge) / self.size) + 1):
-                if self.is_wall(column, row):
-                    return column, row
-        return None
+            return []
+        edge = 1e-6     # touching a tile isn't being on it
+        return [(column, row)
+                for row in range(math.floor((top + edge) / self.size), math.floor((top + h - edge) / self.size) + 1)
+                for column in range(math.floor((left + edge) / self.size), math.floor((left + w - edge) / self.size) + 1)]
+
+    def walls_in(self, box):
+        return [place for place in self.under(box) if self.is_wall(*place)]
+
+    def wall_in(self, box):
+        return any(self.is_wall(*place) for place in self.under(box))
 
     def draw(self, target):
         if self.picture is None:
@@ -1041,9 +1457,40 @@ class _Tilemap:
         target.surface.blit(self.picture.surface, (-rt.camera.x, -rt.camera.y))
 
     def paint(self, column, row):
-        i = self.index(column, row)
-        if 0 < i < len(self.tiles):
-            self.picture.drawTransparentImage(self.tiles[i], column * self.size, row * self.size)
+        tile = self.tile(column, row)
+        if tile:
+            if tile.width > self.size or tile.height > self.size:   # only its corner fits
+                whole, tile = tile, Image(self.size, self.size)
+                tile.drawImage(whole, 0, 0)
+            self.picture.drawTransparentImage(tile, column * self.size, row * self.size)
+
+
+class _ColorMap(_Tilemap):
+    """The maps of older games: a picture, where each color is a kind of tile."""
+
+    def __init__(self, picture, size):
+        self.columns, self.rows, self.size = picture.width, picture.height, size
+        self.cells = bytearray(picture.pixels())
+        self.picture = None
+
+    def look(self, color):
+        """(picture, is it a wall) of a color. Without a picture it is just the color."""
+        if color not in rt.tile_colors:
+            plain = Image(self.size, self.size)
+            plain.fill(color)
+            rt.tile_colors[color] = (plain, False)
+        return rt.tile_colors[color]
+
+    def tile(self, column, row):
+        return self.look(self.index(column, row))[0]
+
+    def is_wall(self, column, row):
+        if not (0 <= column < self.columns and 0 <= row < self.rows):
+            return True
+        return self.look(self.index(column, row))[1]
+
+    def kind(self, picture):
+        return next((c for c, (tile, _) in rt.tile_colors.items() if tile.equals(picture)), -1)
 
 
 class tiles:
@@ -1055,33 +1502,43 @@ class tiles:
     def setCurrentTilemap(tilemap):
         rt.map = tilemap
 
+    setTilemap = setCurrentTilemap
+
     @staticmethod
     def getTileLocation(column, row):
         return _Location(int(column), int(row))
 
     @staticmethod
+    def getTileImage(where):
+        return rt.map.tile(where.column, where.row) if rt.map else Image(0, 0)
+
+    tileImageAtLocation = getTileImage
+
+    @staticmethod
+    def getTileAt(column, row):
+        return rt.map.tile(int(column), int(row)) if rt.map else Image(0, 0)
+
+    @staticmethod
     def getTilesByType(tile):
-        m = rt.map
-        return [_Location(c, r) for r in range(m.rows) for c in range(m.columns) if m.tiles[m.index(c, r)] is tile]
+        return rt.map.places(rt.map.kind(tile)) if rt.map and tile else []
+
+    @staticmethod
+    def getRandomTileByType(tile):
+        return mc_pick(tiles.getTilesByType(tile))
 
     @staticmethod
     def placeOnTile(s, where):
-        s.x, s.y = where.x, where.y
+        if s and where:
+            s.x, s.y = where.x, where.y
 
     @staticmethod
     def placeOnRandomTile(s, tile):
-        found = tiles.getTilesByType(tile)
-        if found:
-            tiles.placeOnTile(s, random.choice(found))
+        tiles.placeOnTile(s, tiles.getRandomTileByType(tile))
 
     @staticmethod
     def setTileAt(where, tile):
-        m = rt.map
-        if not any(t is tile for t in m.tiles):
-            m.tiles.append(tile)
-        if 0 <= where.column < m.columns and 0 <= where.row < m.rows:
-            m.cells[where.row * m.columns + where.column] = next(i for i, t in enumerate(m.tiles) if t is tile)
-            m.picture = None
+        if rt.map and where and tile:
+            rt.map.put(where.column, where.row, rt.map.kind(tile))
 
     @staticmethod
     def setWallAt(where, on):
@@ -1089,7 +1546,8 @@ class tiles:
 
     @staticmethod
     def tileAtLocationEquals(where, tile):
-        return rt.map is not None and rt.map.tiles[rt.map.index(where.column, where.row)] is tile
+        here = rt.map.tile(where.column, where.row) if rt.map else None
+        return here is not None and tile is not None and here.equals(tile)
 
     @staticmethod
     def tileAtLocationIsWall(where):
@@ -1117,6 +1575,76 @@ class scene:
         rt.tile_overlaps.append((kind, tile, handler))
 
     @staticmethod
+    def onHitWall(kind, handler):
+        rt.wall_hits.append((kind, handler))
+
+    @staticmethod
+    def setTileMapLevel(tilemap):
+        rt.map = tilemap
+
+    @staticmethod
+    def setTileMap(picture, size=TileScale.Sixteen):
+        rt.map = _ColorMap(picture, size)
+
+    @staticmethod
+    def setTile(color, tile, wall=False):
+        rt.tile_colors[color] = (tile, bool(wall))
+        if rt.map:
+            rt.map.picture = None
+
+    @staticmethod
+    def getTile(column, row):
+        return _Location(int(column), int(row))
+
+    @staticmethod
+    def getTilesByType(color):
+        return rt.map.places(color) if rt.map else []
+
+    @staticmethod
+    def setTileAt(where, color):
+        if rt.map:
+            rt.map.put(where.column, where.row, color)
+
+    @staticmethod
+    def place(where, s):
+        tiles.placeOnTile(s, where)
+
+    @staticmethod
+    def placeOnRandomTile(s, color):
+        tiles.placeOnTile(s, mc_pick(scene.getTilesByType(color)))
+
+    @staticmethod
+    def onHitTile(kind, color, handler):
+        rt.color_hits.append((kind, color, handler))
+
+    @staticmethod
+    def cameraShake(size=4, ms=500):
+        rt.shake = (_now(), ms, size) if size > 0 and ms > 0 else None
+
+    @staticmethod
+    def cameraLeft():
+        return rt.camera.x
+
+    @staticmethod
+    def cameraTop():
+        return rt.camera.y
+
+    @staticmethod
+    def cameraProperty(which):
+        x, y = rt.camera.x, rt.camera.y
+        return (x + W // 2, y + H // 2, x, x + W, y, y + H)[which]
+
+    @staticmethod
+    def backgroundColor():
+        return rt.background
+
+    @staticmethod
+    def backgroundImage():
+        if rt.background_image is None:
+            rt.background_image = Image(W, H)
+        return rt.background_image
+
+    @staticmethod
     def setBackgroundColor(c):
         rt.background = c
 
@@ -1133,6 +1661,24 @@ class scene:
         return H
 
 
+class CameraProperty:
+    X, Y, Left, Right, Top, Bottom = range(6)
+
+
+def _shaking():
+    """How far a shaking camera is from where it should be"""
+    if not rt.shake:
+        return 0, 0
+    started, ms, size = rt.shake
+    done = (_now() - started) / ms
+    if done >= 1:
+        rt.shake = None
+        return 0, 0
+    if done >= 0.75:
+        size *= 1 - done
+    return int(random.random() * size), int(random.random() * size)
+
+
 def _aim_camera(x, y):
     left, top = x - W / 2, y - H / 2
     if rt.map:
@@ -1147,13 +1693,18 @@ def _draw_scene():
         screen.drawTransparentImage(rt.background_image, 0, 0)
     if rt.camera.sprite:
         _aim_camera(rt.camera.sprite.x, rt.camera.sprite.y)
+    x, y = rt.camera.x, rt.camera.y
+    shake_x, shake_y = _shaking()
+    rt.camera.x, rt.camera.y = x + shake_x, y + shake_y
     layers = [(s.z, s.order, s.draw) for s in rt.sprites]
+    layers += [(s.effect.z, s.order, s.draw) for s in rt.sources]
     layers += [(z, order, functools.partial(_draw_with_camera, draw)) for z, order, draw in rt.renderables]
     if rt.map:
         layers.append((-1, 0, rt.map.draw))
     layers.append((100, 0, _draw_info))
     for _, _, draw in sorted(layers, key=lambda layer: layer[:2]):
         draw(screen)
+    rt.camera.x, rt.camera.y = x, y
 
 
 def _draw_with_camera(draw, target):
@@ -1175,7 +1726,7 @@ def _draw_info(target):
         label(text, W - len(text) * 6 - 2)
     if rt.life is not None and rt.show_life and not others:
         label("Life " + mc_str(int(rt.life)), 0)
-    if rt.countdown is not None:
+    if rt.countdown is not None and rt.show_countdown:
         text = mc_str(math.ceil(max(0, rt.countdown - _now()) / 1000))
         label(text, W // 2 - len(text) * 3)
 
@@ -1232,9 +1783,29 @@ def _wrap(text, width):
 
 
 def _frame(target, x, y, w, h):
+    if rt.dialog_frame:
+        _picture_frame(target, rt.dialog_frame, x, y, w, h)
+        return
     target.fillRect(x, y, w, h, 15)
     target.fillRect(x + 1, y + 1, w - 2, h - 2, 1)
     target.drawRect(x + 3, y + 3, w - 6, h - 6, 12)
+
+
+def _picture_frame(target, picture, x, y, w, h):
+    """A game's own frame: a picture of 3 by 3 parts. The middle ones repeat."""
+    part = max(1, picture.width // 3)
+    inside = Image(w, h)
+    for top in range(0, h, part):
+        row = 0 if top == 0 else 1
+        for left in range(0, w, part):
+            inside.surface.blit(picture.surface, (left, top), ((0 if left == 0 else 1) * part, row * part, part, part))
+    for left in range(0, w, part):
+        inside.surface.blit(picture.surface, (left, h - part), ((0 if left == 0 else 1) * part, 2 * part, part, part))
+    for top in range(0, h, part):
+        row = 0 if top == 0 else 1
+        inside.surface.blit(picture.surface, (w - part, top), (2 * part, row * part, part, part))
+    inside.surface.blit(picture.surface, (w - part, h - part), (2 * part, 2 * part, part, part))
+    target.drawTransparentImage(inside, x, y)
 
 
 def _show_dialog(draw, step):
@@ -1265,6 +1836,41 @@ def _fresh_press(*buttons):
 
 
 class game:
+    class ScoringType:
+        HighScore, LowScore, None_ = range(3)
+
+    @staticmethod
+    def onPaint(draw):
+        rt.renderables.append((-20, rt.next_order(), lambda target, camera: draw()))
+
+    @staticmethod
+    def onShade(draw):
+        rt.renderables.append((80, rt.next_order(), lambda target, camera: draw()))
+
+    @staticmethod
+    def setDialogFrame(picture):
+        rt.dialog_frame = picture
+
+    @staticmethod
+    def setDialogCursor(picture):
+        rt.dialog_cursor = picture
+
+    @staticmethod
+    def setDialogTextColor(c):
+        rt.dialog_color = c
+
+    @staticmethod
+    def setGameOverEffect(win, effect):
+        pass        # the game stops under the game over message
+
+    @staticmethod
+    def setGameOverPlayable(win, sound, loop=False):
+        rt.over_sounds[bool(win)] = (sound, music.PlaybackMode.LoopingInBackground if loop else music.PlaybackMode.InBackground)
+
+    @staticmethod
+    def waitAnyButton():
+        controller.anyButton.pauseUntil(ControllerButtonEvent.Pressed)
+
     @staticmethod
     def onUpdate(update):
         rt.updates.append(update)
@@ -1290,7 +1896,7 @@ class game:
         pass
 
     @staticmethod
-    def over(win=False):
+    def over(win=False, effect=None):
         game.gameOver(win)
 
     @staticmethod
@@ -1299,7 +1905,7 @@ class game:
         old, score = info.highScore(), rt.score
         info.saveHighScore()
         music.stopAllSounds()
-        music.play(music.powerUp if win else music.wawawawaa, music.PlaybackMode.InBackground)
+        music.play(*rt.over_sounds.get(bool(win), (music.powerUp if win else music.wawawawaa, music.PlaybackMode.InBackground)))
         press = _fresh_press(controller.A)
         opened = _clock()
 
@@ -1336,7 +1942,7 @@ class game:
         def draw(target):
             _frame(target, 2, top, W - 4, h)
             for i, line in enumerate(lines):
-                target.printCenter(line, top + 7 + i * 10, 15)
+                target.printCenter(line, top + 7 + i * 10, rt.dialog_color)
             target.printCenter(footer, top + h - 13, 12, image.font5)
         return _show_dialog(draw, press)
 
@@ -1357,8 +1963,11 @@ class game:
         def draw(target):
             _frame(target, x, y, w, h)
             for i, line in enumerate(pages[at[0]]):
-                target.print(line, x + 6, y + 7 + i * 10, 15)
-            if _clock() % 0.8 < 0.55:
+                target.print(line, x + 6, y + 7 + i * 10, rt.dialog_color)
+            if rt.dialog_cursor:
+                cursor = rt.dialog_cursor
+                target.drawTransparentImage(cursor, x + w - cursor.width - 2, y + h - cursor.height - 2)
+            elif _clock() % 0.8 < 0.55:
                 target.fillRect(x + w - 11, y + h - 10, 8, 8, 1)
                 target.print("A" if at[0] == len(pages) - 1 else "v", x + w - 10, y + h - 10, 2)
 
@@ -1382,12 +1991,21 @@ class info:
         return rt.score or 0
 
     @staticmethod
+    def hasScore():
+        return rt.score is not None
+
+    @staticmethod
     def setScore(n):
-        rt.score = n
+        before, rt.score = info.score(), n
+        _reached(rt.on_score, before, n)
 
     @staticmethod
     def changeScoreBy(n):
-        rt.score = info.score() + n
+        info.setScore(info.score() + n)
+
+    @staticmethod
+    def onScore(score, handler):
+        rt.on_score.append((score, handler))
 
     @staticmethod
     def showScore(on):
@@ -1435,8 +2053,27 @@ class info:
         rt.countdown = None
 
     @staticmethod
+    def changeCountdownBy(seconds):
+        rt.countdown = max(_now(), (_now() if rt.countdown is None else rt.countdown) + seconds * 1000)
+
+    @staticmethod
+    def countdown():
+        return 0 if rt.countdown is None else max(0, rt.countdown - _now()) / 1000
+
+    @staticmethod
+    def showCountdown(on):
+        rt.show_countdown = on
+
+    @staticmethod
     def onCountdownEnd(handler):
         rt.countdown_end = handler
+
+
+def _reached(handlers, before, now):
+    """Run what a game wants to do at a score, when the score gets there or passes it."""
+    for score, handler in handlers:
+        if before < score <= now or before > score >= now:
+            _start(handler)
 
 
 class _PlayerInfo:
@@ -1445,16 +2082,21 @@ class _PlayerInfo:
     def __init__(self, number):
         self.number = number
         self._score = self._life = self._zero = None
+        self._on_score = []
 
     def score(self):
         self._score = self._score or 0
         return self._score
 
     def setScore(self, n):
-        self._score = n
+        before, self._score = self.score(), n
+        _reached(self._on_score, before, n)
+
+    def onScore(self, score, handler):
+        self._on_score.append((score, handler))
 
     def changeScoreBy(self, n):
-        self._score = self.score() + n
+        self.setScore(self.score() + n)
 
     def life(self):
         return 3 if self._life is None else self._life
@@ -1575,6 +2217,35 @@ class InterpolationCurve:
     Linear, Curve, Logarithmic = range(3)
 
 
+class SoundExpressionPlayMode:
+    UntilDone, InBackground = range(2)
+
+
+class Sounds:
+    PowerUp, PowerDown, JumpUp, JumpDown, BaDing, Wawawawaa, MagicWand, Siren = range(8)
+
+
+class BeatFraction:
+    Whole, Half, Quarter, Eighth, Sixteenth, Double, Breve, Triplet = 1, 2, 4, 8, 16, 32, 64, 128
+
+
+class Note:
+    C = C4 = 262
+    CSharp = CSharp4 = 277
+    D = D4 = 294
+    Eb = Eb4 = 311
+    E = E4 = 330
+    F = F4 = 349
+    FSharp = FSharp4 = 370
+    G = G4 = 392
+    GSharp = GSharp4 = 415
+    A = A4 = 440
+    Bb = Bb4 = 466
+    B = B4 = 494
+    C3, CSharp3, D3, Eb3, E3, F3, FSharp3, G3, GSharp3, A3, Bb3, B3 = 131, 139, 147, 156, 165, 175, 185, 196, 208, 220, 233, 247
+    C5, CSharp5, D5, Eb5, E5, F5, FSharp5, G5, GSharp5, A5, Bb5, B5 = 523, 555, 587, 622, 659, 698, 740, 784, 831, 880, 932, 988
+
+
 RATE = 22050
 
 
@@ -1588,8 +2259,8 @@ class _Playable:
         return sum(n[5] for n in self.notes)
 
 
-@functools.lru_cache(maxsize=256)
-def _wave(notes):
+def _samples(notes):
+    """The sound of notes in a row, as numbers from -1 to 1"""
     parts = []
     for shape, f0, f1, v0, v1, ms in notes:
         n = int(RATE * ms / 1000)
@@ -1615,9 +2286,210 @@ def _wave(notes):
             wave[:fade] *= numpy.linspace(0, 1, fade)
             wave[-fade:] *= numpy.linspace(1, 0, fade)
         parts.append(wave)
-    if not parts:
+    return numpy.concatenate(parts) if parts else None
+
+
+def _sound(samples):
+    return pygame.mixer.Sound(buffer=(samples * 13000).astype(numpy.int16).tobytes())
+
+
+@functools.lru_cache(maxsize=256)
+def _wave(notes):
+    samples = _samples(notes)
+    return None if samples is None else _sound(samples)
+
+
+# MakeCode's numbers for the sounds of instruments and melodies
+_WAVES = {1: WaveShape.Triangle, 2: WaveShape.Sawtooth, 3: WaveShape.Sine, 4: WaveShape.Noise, 5: WaveShape.Noise,
+          16: WaveShape.Noise, 17: WaveShape.Noise, 18: WaveShape.Noise}
+
+
+def _note_pitch(key):
+    """How high a note is, counted in semitones from the C of octave 1"""
+    return 32.703 * 2 ** (key / 12)
+
+
+class _Melody(_Playable):
+    """MakeCode's melodies, such as "~15 e3:3 r:1 d#:3-200". After a note comes
+    its octave, :beats and -tempo. ~ picks the sound, @ is how it swells and
+    fades (attack, decay, sustain, release) and !300,50^900 is a pitch, how
+    long it lasts and the pitch it slides to."""
+
+    def __init__(self, text):
+        super().__init__(self.read(text))
+        self.channel = None
+
+    @staticmethod
+    def read(text):
+        octave, beats, tempo, wave, ms = 4, 4, 120, 1, 0
+        attack, decay, sustain, release = 0, 0, 255, 0
+        notes = []
+        for word in text.split():
+            match = re.match(r"([a-gA-GrR]?)([#b]?)(\d*)([#b]?)", word)
+            letter, sharp, digits, later = match.groups()
+            sharp = sharp or later
+            octave = int(digits) if letter and digits else octave
+            pitch = slide = None
+            for mark, value in re.findall(r"([:\-~@!^,])(\d+)", word[match.end():] if letter else word):
+                n = int(value)
+                if mark == ":":
+                    beats, ms = max(1, min(16, n)), 0
+                elif mark == "-":
+                    tempo = max(1, n)
+                elif mark == "~":
+                    wave = n
+                elif mark == "!":
+                    pitch = n
+                elif mark == "^":
+                    slide = n
+                elif mark == "," and pitch is not None:
+                    ms = n
+            found = re.search(r"@(\d+),(\d+),(\d+),(\d+)", word)
+            if found:
+                attack, decay, sustain, release = map(int, found.groups())
+                sustain = min(255, sustain)
+            length = ms or beats * (15000 // tempo)
+            if letter and letter in "rR":
+                notes.append((WaveShape.Triangle, 100, 100, 0, 0, length))
+                continue
+            if letter:
+                pitch = _note_pitch({"c": 0, "d": 2, "e": 4, "f": 5, "g": 7, "a": 9, "b": 11}[letter.lower()]
+                                    + (sharp == "#") - (sharp == "b") + (octave - 1) * 12)
+            if pitch is None:
+                continue
+            slide = slide or pitch
+            shape, whole, at = _WAVES.get(wave, WaveShape.Square), length + release, 0
+            for part, low, high in ((attack, 0, 255), (decay, 255, sustain), (length - attack - decay, sustain, sustain),
+                                    (release, sustain, 0)):
+                if part > 0:
+                    f0, f1 = (pitch + (slide - pitch) * x / whole for x in (at, at + part))
+                    notes.append((shape, f0, f1, low, high, part))
+                    at += part
+        return notes
+
+    def start(self, volume, loop):
+        self.stop()
+        self.channel = _start_sound(self, volume, loop)
+
+    def play(self, volume=255):
+        self.start(volume, False)
+
+    def loop(self, volume=255):
+        self.start(volume, True)
+
+    def playUntilDone(self, volume=255):
+        self.start(volume, False)
+        pause(self.ms())
+
+    def stop(self):
+        if self.channel:
+            self.channel.stop()
+            self.channel = None
+
+
+class _Song(_Playable):
+    """A song from the asset editor: several instruments and a drum kit"""
+
+    def __init__(self, data):
+        def number(at):
+            return data[at] | data[at + 1] << 8
+        self.tick = 60000 / max(1, number(1)) / max(1, data[4])
+        self.length = data[3] * data[5] * data[4] * self.tick
+        self.parts, self.sound = [], None      # parts: (when, notes)
+        at = 7
+        for _ in range(data[6]):
+            drums, size = data[at + 1], number(at + 2)
+            info, events = data[at + 4:at + 4 + size], at + 4 + size
+            kit = self.read_drums(info) if drums else None
+            note, end = events + 2, events + 2 + number(events)
+            while note < end:
+                start, stop, count = number(note), number(note + 2), data[note + 4]
+                for value in data[note + 5:note + 5 + count]:
+                    value &= 63     # the other bits are how the note is written, flat or sharp
+                    if not drums:
+                        notes = self.play_instrument(info, value, (stop - start) * self.tick)
+                    elif value < len(kit):
+                        notes = kit[value]
+                    else:
+                        continue
+                    self.parts.append((start * self.tick, notes))
+                note += 5 + count
+            at = end
+        super().__init__([])
+
+    @staticmethod
+    def read_drums(info):
+        kit, at = [], 0
+        while at < len(info):
+            steps, pitch, volume = info[at], info[at + 1] | info[at + 2] << 8, info[at + 3] | info[at + 4] << 8
+            notes, at = [], at + 5
+            for _ in range(steps):
+                f, v, ms = (info[at + i] | info[at + i + 1] << 8 for i in (1, 3, 5))
+                notes.append((_WAVES.get(info[at], WaveShape.Square), pitch, f, volume / 4, v / 4, ms))
+                pitch, volume, at = f, v, at + 7
+            kit.append(tuple(notes))
+        return kit
+
+    @staticmethod
+    def play_instrument(info, key, gate):
+        attack, decay, sustain, release, loud = (info[i] | info[i + 1] << 8 for i in range(1, 11, 2))
+        shape = _WAVES.get(info[0], WaveShape.Square)
+        pitch = _note_pitch(key - 1 + (info[27] - 2) * 12)
+        loud /= 4
+        level = loud * sustain / 1024
+
+        def volume(ms):
+            if ms < attack:
+                return loud * ms / attack
+            return loud - (loud - level) * (ms - attack) / decay if ms < attack + decay else level
+        times = sorted({0, min(attack, gate), min(attack + decay, gate), gate})
+        notes = [(shape, pitch, pitch, volume(a), volume(b), b - a) for a, b in zip(times, times[1:])]
+        if release:
+            notes.append((shape, pitch, pitch, volume(gate), 0, release))
+        return tuple(notes)
+
+    def ms(self):
+        return self.length
+
+    def mix(self):
+        """Put it all together. It takes a moment, so it is done while the game goes on."""
+        size = int(RATE * self.length / 1000)
+        whole, made = numpy.zeros(size), {}
+        for when, notes in self.parts:
+            if notes not in made:
+                made[notes] = _samples(notes)
+            samples, start = made[notes], int(RATE * when / 1000)
+            if samples is not None and start < size:
+                samples = samples[:size - start]
+                whole[start:start + len(samples)] += samples
+        self.sound = _sound(numpy.clip(whole / 2, -2, 2))
+
+
+_songs = {}
+
+
+def _start_sound(sound, volume=255, loop=False):
+    """Play on a free channel, if there is sound. Gives the channel."""
+    if not numpy or not pygame.mixer.get_init():
         return None
-    return pygame.mixer.Sound(buffer=(numpy.concatenate(parts) * 13000).astype(numpy.int16).tobytes())
+    if isinstance(sound, _Song):
+        if sound.sound is None:
+            stops = music.stops
+
+            def later():
+                sound.mix()
+                if music.stops == stops:
+                    _start_sound(sound, volume, loop)
+            threading.Thread(target=later, daemon=True).start()
+            return None
+        made = sound.sound
+    else:
+        made = _wave(sound.notes)
+    channel = pygame.mixer.find_channel() if made else None
+    if channel:
+        channel.set_volume(music.level / 255 * min(255, volume) / 255)
+        channel.play(made, loops=-1 if loop else 0)
+    return channel
 
 
 def _tune(text, tempo=120):
@@ -1640,24 +2512,101 @@ def _tune(text, tempo=120):
     return _Playable(notes)
 
 
-def _sweep(*parts):
-    return _Playable(parts)
-
-
 class music:
     class PlaybackMode:
         UntilDone, InBackground, LoopingInBackground = range(3)
 
-    volume = 128
-    baDing = _tune("b5:1 e6:3")
-    thump = _sweep((WaveShape.Noise, 100, 60, 255, 0, 150))
-    jumpUp = _sweep((WaveShape.Square, 250, 800, 160, 60, 250))
-    jumpDown = _sweep((WaveShape.Square, 800, 250, 160, 60, 250))
-    pewPew = _sweep((WaveShape.Sawtooth, 1600, 200, 160, 40, 250))
-    powerUp = _tune("g4:1 c5 e g:2 e:1 g:3")
-    powerDown = _tune("g5:1 d#:1 c g4:2 b:1 c5:3")
-    zapped = _sweep((WaveShape.Sawtooth, 1600, 100, 200, 60, 400))
-    wawawawaa = _tune("e5:3 d#:3 d:3 c#:8")
+    level = 128
+    stops = 0       # counts, so a song that is still being made knows it was stopped
+    tone = None
+    Melody = _Melody
+    baDing = _Melody("b5:1 e6:3")
+    wawawawaa = _Melody("~15 e3:3 r:1 d#:3 r:1 d:4 r:1 c#:8")
+    jumpUp = _Melody("c5:1 d e f g")
+    jumpDown = _Melody("g5:1 f e d c")
+    powerUp = _Melody("g4:1 c5 e g:2 e:1 g:3")
+    powerDown = _Melody("g5:1 d# c g4:2 b:1 c5:3")
+    magicWand = _Melody("F#6:1-300 G# A# B C7# D# F F# G# A# B:6")
+    siren = _Melody("a4 d5 a4 d5 a4 d5")
+    pewPew = _Melody("!1200,200^50")
+    knock = _Melody("~4 @0,0,255,150 !300,1 !211,1")
+    footstep = _Melody("~4 @0,0,60,50 !200,1")
+    thump = _Melody("~4 @0,0,255,150 !100,1")
+    smallCrash = _Melody("~4 @10,490,0,1 !800,1")
+    bigCrash = _Melody("~4 @10,990,0,1 !400,1")
+    zapped = _Melody("~16 @10,490,0,0 !1600,500^1")
+    buzzer = _Melody("~16 @10,0,255,250 !2000,300")
+    sonar = _Melody("~16 @10,1500,0,0 !200,1 !200,1500^190")
+    spooky = _Melody("~16 @700,1300,0,0 !100,1 ~18 !108,2000")
+    beamUp = _Melody("~18 @10,1500,0,0 !200,1500^4000")
+
+    @staticmethod
+    def createSong(data):
+        if bytes(data) not in _songs:
+            _songs[bytes(data)] = _Song(data)
+        return _songs[bytes(data)]
+
+    @staticmethod
+    def playSoundEffect(sound, mode):
+        music.play(sound, mode)
+
+    @staticmethod
+    def playTone(frequency, ms):
+        if music.tone:
+            music.tone.stop()
+        # 0 means until the next tone
+        music.tone = _start_sound(music.tonePlayable(frequency, ms or 500), 255, not ms)
+        if 0 < ms <= 2000:
+            pause(ms)
+
+    @staticmethod
+    def ringTone(frequency):
+        music.playTone(frequency, 0)
+
+    @staticmethod
+    def playMelody(notes, tempo):
+        music.play(music.stringPlayable(notes, tempo), music.PlaybackMode.UntilDone)
+
+    @staticmethod
+    def playSound(notes):
+        music.stopAllSounds()
+        _start_sound(_Melody(notes))
+
+    @staticmethod
+    def playSoundUntilDone(notes):
+        music.stopAllSounds()
+        music.play(_Melody(notes), music.PlaybackMode.UntilDone)
+
+    @staticmethod
+    def sounds(name):
+        return ("g4:1 c5 e g:2 e:1 g:3", "g5:1 d# c g4:2 b:1 c5:3", "c5:1 d e f g", "g5:1 f e d c", "b5:1 e6:3",
+                "e3:3 r:1 d#:3 r:1 d:4 r:1 c#:8", "F#6:1-300 G# A# B C7# D# F F# G# A# B:6", "a4 d5 a4 d5 a4 d5")[name]
+
+    @staticmethod
+    def rest(ms):
+        pause(ms)
+
+    @staticmethod
+    def beat(fraction=BeatFraction.Whole):
+        times = {BeatFraction.Double: 2, BeatFraction.Breve: 4, BeatFraction.Triplet: 1 / 3}.get(fraction, 1 / fraction)
+        return int(60000 / rt.tempo * times)
+
+    @staticmethod
+    def tempo():
+        return rt.tempo
+
+    @staticmethod
+    def setTempo(tempo):
+        if tempo > 0:
+            rt.tempo = max(1, tempo)
+
+    @staticmethod
+    def changeTempoBy(change):
+        music.setTempo(rt.tempo + change)
+
+    @staticmethod
+    def volume():
+        return music.level
 
     @staticmethod
     def createSoundEffect(wave, f0, f1, v0, v1, ms, effect=0, curve=0):
@@ -1679,21 +2628,17 @@ class music:
 
     @staticmethod
     def setVolume(volume):
-        music.volume = max(0, min(255, volume))
+        music.level = max(0, min(255, volume))
 
     @staticmethod
     def stopAllSounds():
+        music.stops += 1
         if pygame.mixer.get_init():
             pygame.mixer.stop()
 
     @staticmethod
     def play(sound, mode):
-        if numpy and pygame.mixer.get_init():
-            made = _wave(sound.notes)
-            channel = pygame.mixer.find_channel() if made else None
-            if channel:
-                channel.set_volume(music.volume / 255)
-                channel.play(made, loops=-1 if mode == music.PlaybackMode.LoopingInBackground else 0)
+        _start_sound(sound, 255, mode == music.PlaybackMode.LoopingInBackground)
         if mode == music.PlaybackMode.UntilDone:
             pause(sound.ms())
 
@@ -1704,6 +2649,8 @@ def _update(dt):
     for player in _controllers:
         player.move()
     _move_sprites(dt)
+    makecode_animation.update(dt * 1000)
+    makecode_effects.update(dt * 1000)
     _check_info()
     for update in list(rt.updates):
         update()
@@ -1784,7 +2731,7 @@ def _play(folder, files, display, controls):
         player.clear()
     screen = Image(W, H)
     names = {k: v for k, v in globals().items() if not k.startswith("_") and k not in PRIVATE}
-    names["__name__"] = "game"
+    names["__name__"], names["screen"] = "game", screen
 
     def load():
         for file in files:
@@ -1822,6 +2769,7 @@ def _play(folder, files, display, controls):
             for button in player.buttons:
                 down = pressing.held(button.name) or pressing.pressed(button.name)
                 button.update(down, events=rt.dialog is None)
+            player.anyButton.update(any(b.down for b in player.buttons[:-1]), events=rt.dialog is None)
         if not rt.updating:
             rt.updating = _start(_keep_updating)
         rt.frames += 1
@@ -1847,8 +2795,15 @@ def _play(folder, files, display, controls):
 
 
 # names in this file that games shouldn't see
-PRIVATE = set("""functools json math os random re sys threading time types Path pygame makecode_font Controls numpy W H FRAME
+PRIVATE = set("""makecode_animation makecode_effects base64 functools json math os random re sys threading time types Path pygame makecode_font Controls numpy W H FRAME
 RATE DEFAULT_PALETTE Font PRIVATE run rt screen annotations parseColor""".split())
+
+
+# These use what is above.
+import makecode_animation   # noqa: E402
+import makecode_effects     # noqa: E402
+from makecode_animation import animation    # noqa: E402,F401
+from makecode_effects import effects        # noqa: E402,F401
 
 
 def run(folder, files, title="", palette=None):
@@ -1869,7 +2824,7 @@ def run(folder, files, title="", palette=None):
                 _play(folder, files, display, controls)
             except _Reset:
                 music.stopAllSounds()
-                music.volume = 128
+                music.level = 128
             _stop_tasks()
     finally:
         pygame.quit()

@@ -1,7 +1,12 @@
+import base64
 import io
 import json
+import os
 import shutil
+import subprocess
+import sys
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -29,11 +34,14 @@ def compiler(tmp_path_factory):
 def install(compiler, monkeypatch):
     monkeypatch.setattr(makecode, "typescript", lambda: compiler)
 
-    def install(code, version="1", **pxt):
+    def install(code, version="1", more=None, **pxt):
+        pxt = {"files": ["main.ts", "README.md", *(more or {})], **pxt}
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as z:
             z.writestr("r-main/pxt.json", json.dumps({**PXT, **pxt}))
             z.writestr("r-main/main.ts", code)
+            for name, text in (more or {}).items():
+                z.writestr("r-main/" + name, text)
         buffer.seek(0)
         library.install(buffer, "me/r", "", version)
         return library.installed_games()[0]
@@ -156,7 +164,7 @@ def test_manifest_comes_from_pxt_json(install):
 
 
 @pytest.mark.parametrize("code, problem", [
-    ("let s = sprites.create(assets.image`hero`)", r"assets.image \(main.ts line 1\)"),
+    ("let s = sprites.create(assets.image`hero`)", r'image "hero".*main.ts line 1'),
     ("\nmultiplayer.start()", r"multiplayer.*line 2"),
     ("let x = 1\nlet s = sprites.create(img`1`)\ns.fly()", r"s.fly \(main.ts line 3\)"),
     ("let x = (", r"line 1"),
@@ -170,8 +178,185 @@ def test_unsupported_things_are_named(install, code, problem):
 
 
 def test_extensions_are_named(install):
+    needs = {"device": "*", "arcade-carnival": "github:x/y"}
+    install("let x = 1", dependencies=needs)        # it isn't used
     with pytest.raises(ValueError, match='"arcade-carnival" extension'):
-        install("let x = 1", dependencies={"device": "*", "arcade-carnival": "github:x/y"})
+        install("carnival.start()", dependencies=needs)
+
+
+# What the asset editor makes: a picture of 2 x 3, two animation frames, a map of 4 x 3
+# where the bottom row is wall, and tiles whose pixels are only in the .jres file.
+PICTURES = """
+namespace myImages {
+    helpers._registerFactory("image", function(name: string) {
+        switch(helpers.stringTrim(name)) {
+            case "image1":
+            case "my hero": return img`
+                1 2
+                3 .
+                . 4
+            `;
+        }
+        return null;
+    })
+    helpers._registerFactory("animation", function(name: string) {
+        switch(helpers.stringTrim(name)) {
+            case "walk": return [img`5`, img`6 6`];
+        }
+        return null;
+    })
+}
+"""
+TILEMAP = """
+namespace myTiles {
+    //% fixedInstance jres blockIdentity=images._tile
+    export const transparency16 = image.ofBuffer(hex``);
+    //% fixedInstance jres blockIdentity=images._tile
+    export const brick = image.ofBuffer(hex``);
+    helpers._registerFactory("tilemap", function(name: string) {
+        switch(helpers.stringTrim(name)) {
+            case "level": return tiles.createTilemap(hex`04000300010000000000000002020202`, img`
+                . . . .
+                . . . .
+                2 2 2 2
+            `, [myTiles.transparency16, sprites.castle.tileGrass1, myTiles.brick], TileScale.Sixteen);
+        }
+        return null;
+    })
+    helpers._registerFactory("tile", function(name: string) {
+        switch(helpers.stringTrim(name)) { case "brick": return brick; }
+        return null;
+    })
+}
+"""
+
+
+def tile(color):
+    return base64.b64encode(bytes([0x87, 4, 16, 0, 16, 0, 0, 0]) + bytes([color * 17]) * 128).decode()
+
+
+ASSETS = {"images.g.ts": PICTURES, "tilemap.g.ts": TILEMAP, "tilemap.g.jres": json.dumps({
+    "*": {"namespace": "myTiles", "mimeType": "image/x-mkcd-f4", "dataEncoding": "base64"},
+    "transparency16": {"data": tile(0), "mimeType": "image/x-mkcd-f4", "tilemapTile": True},
+    "brick": {"data": tile(7), "mimeType": "image/x-mkcd-f4", "tilemapTile": True}})}
+CHECK = """function check(name: string, value: any) { settings.writeString(name, "" + value) }
+"""
+
+
+def test_asset_editor(install, home):
+    code = CHECK + """
+let hero = sprites.create(assets.image`my hero`, SpriteKind.Player)
+check("picture", [hero.width, hero.height, hero.image.getPixel(1, 0), hero.image.getPixel(0, 1), hero.image.getPixel(1, 2)].join())
+tiles.setCurrentTilemap(tilemap`level`)
+check("tile", tiles.getTileImage(tiles.getTileLocation(2, 2)).getPixel(5, 5) + "," + assets.tile`brick`.equals(myTiles.brick))
+tiles.placeOnRandomTile(hero, sprites.castle.tileGrass1)
+check("start", hero.x + "," + hero.y)
+let walls = 0, steps = 0, seen = ""
+scene.onHitWall(SpriteKind.Player, function (s, where) { walls++; check("wall", where.row + "," + s.vy) })
+scene.onOverlapTile(SpriteKind.Player, myTiles.transparency16, function (s, where) { steps++ })
+hero.vy = 60
+pause(700)
+check("fell", hero.bottom + "," + hero.isHittingTile(CollisionDirection.Bottom) + "," + walls + "," + (steps > 0))
+tiles.setTileAt(tiles.getTileLocation(3, 0), myTiles.brick)
+check("bricks", tiles.getTilesByType(myTiles.brick).length)
+animation.runImageAnimation(hero, assets.animation`walk`, 100, true)
+for (let i = 0; i < 4; i++) { pause(100); seen += hero.width }
+check("animation", seen.indexOf("12") >= 0 || seen.indexOf("21") >= 0)
+""" + STOP
+    saved, _ = run(install(code, more=ASSETS), home)
+    assert {k: str(v).lower() for k, v in saved.items()} == {
+        "picture": "2,3,2,3,4", "tile": "7,true", "start": "8,8", "wall": "2,60", "fell": "32,true,1,true",
+        "bricks": "5", "animation": "true"}
+
+
+def test_paths_effects_and_songs(install, home):
+    code = CHECK + """
+let s = sprites.create(sprites.food.smallApple, SpriteKind.Food)
+let gone = 0
+sprites.onDestroyed(SpriteKind.Food, function (sprite) { gone++ })
+s.setPosition(50, 50)
+animation.runMovementAnimation(s, "h 20 v -10 L 10 20 q 10 0 10 10 z", 100)
+pause(800)
+check("path", s.x + "," + s.y)
+animation.runMovementAnimation(s, animation.animationPresets(animation.flyToCenter), 200)
+pause(1300)
+check("center", s.x + "," + s.y)
+effects.confetti.startScreenEffect(100)
+s.startEffect(effects.fire)
+scene.cameraShake(4, 100)
+s.destroy(effects.disintegrate, 300)
+check("leaving", gone)
+pause(500)
+check("left", gone)
+let chaser = sprites.create(img`1`), prey = sprites.create(img`1`)
+prey.setPosition(100, 60)
+chaser.setPosition(20, 60)
+chaser.follow(prey, 100)
+pause(1500)
+check("follow", Math.abs(chaser.x - 100) < 4)
+music.play(sprites.songs.Happy, music.PlaybackMode.LoopingInBackground)
+music.baDing.play()
+music.stopAllSounds()
+check("done", 1)
+""" + STOP
+    saved, _ = run(install(code), home)
+    assert {k: str(v).lower() for k, v in saved.items()} == {
+        "path": "50,50", "center": "80,60", "leaving": "0", "left": "1", "follow": "true", "done": "1"}
+
+
+def test_older_maps(install, home):
+    code = CHECK + """
+scene.setTileMap(img`
+    . . . 5
+    . . . .
+    2 2 2 2
+`)
+scene.setTile(2, sprites.castle.tilePath5, true)
+let s = sprites.create(img`1 1`, SpriteKind.Player)
+scene.placeOnRandomTile(s, 5)
+check("start", s.x + "," + s.y)
+scene.onHitTile(SpriteKind.Player, 2, function (sprite) { check("hit", sprite.y) })
+s.ay = 200
+pause(800)
+check("stands", s.bottom + "," + s.vy)
+let list: string[] = []
+list[2] = "c"
+check("list", list.length + "," + (list[7] ? "yes" : "no") + "," + 1 / (list.length - 3))
+""" + STOP
+    saved, _ = run(install(code), home)
+    assert saved.pop("hit") is not None
+    assert {k: str(v) for k, v in saved.items()} == {"start": "56,8", "stands": "32,0", "list": "3,no,Infinity"}
+
+
+DECLARED = """
+const ts = require(process.argv[1]), names = []
+const file = ts.createSourceFile("a.d.ts", require("fs").readFileSync(process.argv[2], "utf8"), 99, true)
+function go(n, path) {
+    const add = m => m.name && names.push([...path, ...(n.name ? [n.name.text] : []), m.name.text].join("."))
+    if (ts.isModuleDeclaration(n)) n.body.statements.forEach(s => go(s, [...path, n.name.text]))
+    else if (ts.isVariableStatement(n)) n.declarationList.declarations.forEach(d => names.push([...path, d.name.text].join(".")))
+    else if (ts.isFunctionDeclaration(n)) names.push([...path, n.name.text].join("."))
+    else if (ts.isEnumDeclaration(n) || ts.isClassDeclaration(n)) n.members.forEach(add)
+}
+file.statements.forEach(s => go(s, []))
+console.log(names.join("\\n"))
+"""
+
+
+def test_everything_declared_exists(compiler):
+    """What the converter lets a game use has to be there when it plays."""
+    declared = subprocess.run(["node", "-e", DECLARED, str(compiler), str(Path(makecode.__file__).with_name("api.d.ts"))],
+                              capture_output=True, text=True, check=True).stdout.split()
+    # the converter turns these into something else
+    declared = [n for n in declared if not n.startswith(("Math.", "assets.", "tilemap")) and n not in ("parseInt", "parseFloat", "screen")]
+    look = ("import sys, makecode\nfor name in sys.stdin.read().split():\n    thing = makecode\n"
+            "    for part in name.split('.'):\n"
+            "        thing = getattr(thing, part, None) if hasattr(thing, part) else getattr(thing, part + '_', None)\n"
+            "        if thing is None:\n            print(name)\n            break\n")
+    sdk = Path(makecode.__file__).parents[1] / "sdk"
+    missing = subprocess.run([sys.executable, "-c", look], input="\n".join(declared), capture_output=True, text=True, check=True,
+                             env={**os.environ, "PYTHONPATH": str(sdk), "PYGAME_HIDE_SUPPORT_PROMPT": "1"}).stdout
+    assert len(declared) > 300 and missing == ""
 
 
 def test_no_node_says_what_to_do(install, monkeypatch):
