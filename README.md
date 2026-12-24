@@ -6,7 +6,7 @@ keyboard.
 
 Every game is a big picture. **Left/Right** chooses a game and **Up/Down** goes to
 someone else's games. **A** shows what you can do with it: Play, Update, Install or
-Remove. **MENU** opens **System**, with the settings, and MENU again goes back.
+Uninstall (which keeps high scores). **MENU** opens **System**, with the settings, and MENU again goes back.
 
 ## Set up
 

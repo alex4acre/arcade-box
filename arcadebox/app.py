@@ -751,16 +751,20 @@ class App:
         if entry.newer:
             options.append(("Update", lambda: self.install(entry.remote)))
         if game:
-            options.append(("Remove (keeps high scores)", lambda: self.remove(game)))
+            options.append(("Uninstall", lambda: self.ask_remove(game)))
         else:
             options.append(("Install", lambda: self.install(entry.remote)))
         self.say("")
         self.open_dialog(entry.name, options + [("Cancel", lambda: None)])
 
+    def ask_remove(self, game):
+        self.open_dialog(f"Uninstall {game.manifest.name}?", [
+            ("Cancel", lambda: None), ("Uninstall (keeps high scores)", lambda: self.remove(game))])
+
     def remove(self, game):
         library.remove(game.id)
         self.reload_games()
-        self.say(f"Removed {game.manifest.name}.")
+        self.say(f"{game.manifest.name} is uninstalled. Its high scores are kept.")
 
     def edit_name(self):
         self.typing, self.cursor = self.user, [0, 0]

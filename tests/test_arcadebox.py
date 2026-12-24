@@ -437,7 +437,7 @@ def test_whole_trip_with_only_a_controller(app, stick, monkeypatch):
     played = []
     monkeypatch.setattr("arcadebox.app.play", lambda *a: played.append(a[0]) or "")
     press(app, stick, 0)
-    assert [label for label, _ in app.dialog[1]] == ["Play", "Remove (keeps high scores)", "Cancel"]
+    assert [label for label, _ in app.dialog[1]] == ["Play", "Uninstall", "Cancel"]
     press(app, stick, 0)
     assert len(played) == 1
     app.shelf.entries[0].remote.version = "newer"
@@ -446,7 +446,15 @@ def test_whole_trip_with_only_a_controller(app, stick, monkeypatch):
     assert [label for label, _ in app.dialog[1]][:2] == ["Play", "Update"]
     press(app, stick, 11)
     press(app, stick, 11)
-    press(app, stick, 0)            # remove
+    press(app, stick, 0)            # uninstall
+    press(app, stick, 0)            # asks first, on Cancel
+    assert len(app.games) == 1 and not app.dialog
+    press(app, stick, 0)
+    press(app, stick, 11)
+    press(app, stick, 11)
+    press(app, stick, 0)
+    press(app, stick, 11)
+    press(app, stick, 0)
     assert app.games == [] and len(app.shelf.entries) == 1
     press(app, stick, 2)            # MENU: System
     assert app.in_system
