@@ -33,6 +33,10 @@ class GitHubError(Exception):
     """A problem worded so it can go straight on the screen."""
 
 
+class EmptyRepository(GitHubError):
+    """Made, but without any files so far."""
+
+
 @dataclass
 class RemoteGame:
     repo: str
@@ -74,6 +78,8 @@ def open_url(url):
             raise GitHubError("GitHub needs a break. Try again in an hour.")
         if e.code == 404:
             raise GitHubError("GitHub couldn't find that. Is the name right?")
+        if e.code == 409:
+            raise EmptyRepository("There's nothing in this repository yet.")
         raise GitHubError(f"GitHub had a problem (error {e.code}).")
     except OSError:
         raise GitHubError("Can't reach GitHub. Check the internet connection.")
@@ -131,9 +137,11 @@ def game_folders(tree):
 
 def scan_repo(repo):
     full, branch = repo["full_name"], repo["default_branch"]
-    if not repo.get("size"):
+    # Not its "size": that says 0 for a while when a repository is new.
+    try:
+        tree = fetch_json(f"{API}/repos/{full}/git/trees/{quote(branch, safe='')}?recursive=1")
+    except EmptyRepository:
         return []
-    tree = fetch_json(f"{API}/repos/{full}/git/trees/{quote(branch, safe='')}?recursive=1")
     paths = {e["path"] for e in tree.get("tree", [])}
     games = []
     for folder, version in game_folders(tree).items():
@@ -167,7 +175,7 @@ def fetch_cover(game, path):
 
 
 def cache_file():
-    return data_dir() / "github-cache-2.json"
+    return data_dir() / "github-cache-3.json"
 
 
 def all_cached_games(sources):

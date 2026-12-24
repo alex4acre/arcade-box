@@ -89,6 +89,9 @@ class App:
         others = settings.get("sources")
         self.others = [s for s in others if isinstance(s, str) and github.valid_source(s)][:MAX_SOURCES] \
             if isinstance(others, list) else []
+        saved = settings.get("sound")
+        self.saved_sound = saved if isinstance(saved, dict) else None
+        self.restore_sound(True, tries=30)
         library.recover()
         self.reload_games()
         if not self.games:
@@ -125,7 +128,33 @@ class App:
         return ([self.user] if self.user else []) + self.others
 
     def save_settings(self):
-        write_json(self.settings_file(), {"github_user": self.user, "sources": self.others})
+        write_json(self.settings_file(), {"github_user": self.user, "sources": self.others, "sound": self.saved_sound})
+
+    def save_sound(self, result):
+        """Remember it here, because the Pi can forget after a restart or when the TV was off."""
+        self.sound = result
+        now = next((o for o in result[0] if o.chosen), None)
+        if now:
+            self.saved_sound = {"id": now.id, "name": now.name, "volume": now.volume}
+            self.save_settings()
+
+    def restore_sound(self, volume_too, tries=1):
+        """Quietly go back to the saved sound. Just after the Pi starts, it may not be there yet."""
+        saved = self.saved_sound
+
+        def work():
+            for _ in range(tries):
+                if self.saved_sound is not saved:       # something else was chosen meanwhile
+                    return
+                try:
+                    if sound.restore(saved, volume_too):
+                        return
+                except sound.SoundError:
+                    pass
+                if tries > 1:
+                    time.sleep(2)
+        if saved:
+            threading.Thread(target=work, daemon=True).start()
 
     # --- drawing -----------------------------------------------------------
 
@@ -332,7 +361,7 @@ class App:
                 return sound.status()
 
             def done(result):
-                self.sound = result
+                self.save_sound(result)
                 self.say(f"Did you hear three notes from {output.name}? If not, choose another, or turn that up.", GOOD)
             self.start_job(work, done)
 
@@ -352,9 +381,7 @@ class App:
             sound.chime()
             return sound.status()
 
-        def done(result):
-            self.sound = result
-        self.start_job(work, done)
+        self.start_job(work, self.save_sound)
 
     def player_rows(self):
         """Who is player 1, once there are two controllers."""
@@ -499,6 +526,7 @@ class App:
 
     def start_game(self, game):
         started = time.monotonic()
+        self.restore_sound(False)       # the TV may have been off for a while
 
         def starting():
             """Keep the window up, so the desktop doesn't show while the game starts."""

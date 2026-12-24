@@ -275,6 +275,58 @@ check("animation", seen.indexOf("12") >= 0 || seen.indexOf("21") >= 0)
         "bricks": "5", "animation": "true"}
 
 
+def test_things_by_name(install, home):
+    code = CHECK + """
+interface Point { x: number, y: number }
+const seen: { [key: string]: boolean } = {}
+seen[[0, 1, 2].join("")] = true
+check("seen", (seen["012"] ? "yes " : "no ") + (seen["12"] ? "yes" : "no"))
+const count: { [key: string]: number } = {}
+for (const word of ["a", "class", "a"]) count[word] = (count[word] || 0) + 1
+count["a"] += 5
+check("count", count["a"] + "," + count["class"])
+const names: { [id: number]: string } = {}
+names[7] = "seven"
+names[4 / 2] = "two"
+check("number", names[7] + names[2] + (names[3] ? "!" : ""))
+const prices: { [key: string]: number } = { "big hat": 12, cat: 3 }
+check("prices", prices["big hat"] + prices["cat"])
+const p: Point = { x: 1, y: 2 }, q: Point = { x: 1, y: 2 }
+check("same", (p == q ? "same" : "different") + p["x"])
+const bytes = control.createBuffer(3)
+bytes[1] = 9
+check("bytes", bytes[1])
+"""
+    saved, _ = run(install(code + STOP), home)
+    assert saved == {"seen": "yes no", "count": "7,1", "number": "seventwo", "prices": "15", "same": "different1", "bytes": "9"}
+
+
+def test_steps_inside_longer_lines(install, home):
+    code = CHECK + """
+class Counter { n = 5; take() { return this.n-- } }
+namespace shared { export let total = 1 }
+let rest = 1, log = ""
+function useUp() {
+    for (let i = 0; i < 4; i++) { if (i > 0 && rest-- > 0) continue; log += i }
+    let left = 3, inner = 0
+    while (left--) log += "w"
+    const bump = () => { log += "b" + ++inner }
+    bump()
+    bump()
+}
+useUp()
+check("log", log + rest)
+const list = [5, 6, 7], c = new Counter()
+let at = 0
+list[at++] = 1
+list[at++] = 2
+check("list", list.join("") + at + list[--at] + list[0]++ + ++list[2] + list.join(""))
+check("fields", "" + c.take() + c.take() + c.n + shared.total++ + shared.total)
+"""
+    saved, _ = run(install(code + STOP), home)
+    assert saved == {"log": "023wwwb1b2-2", "list": "1272" + "2" + "1" + "8" + "228", "fields": "54312"}
+
+
 def test_paths_effects_and_songs(install, home):
     code = CHECK + """
 let s = sprites.create(sprites.food.smallApple, SpriteKind.Food)
@@ -422,6 +474,38 @@ def test_github_finds_arcade_projects_only(monkeypatch):
     [game] = scan("pxt.json")
     assert (game.name, game.type, game.folder) == ("My Little Game", "makecode", "")
     assert scan("bit/pxt.json") == []
+
+
+def test_game_changes_the_colors(install, tmp_path):
+    game = install("""
+image.setPalette(hex`000000 112233 445566`)
+scene.setBackgroundColor(1)
+const pic = image.create(2, 1)
+pic.setPixel(0, 0, 2)
+const copy = pic.clone()
+""")
+    code = """
+import pygame, sys
+sys.path.insert(0, sys.argv[1])
+import makecode as m
+m.screen = m.Image(m.W, m.H)
+import builtins
+vars(builtins).update({k: v for k, v in vars(m).items() if not k.startswith('_')})     # as the player does
+import main
+assert main.copy.getPixel(0, 0) == 2, "pictures keep their color numbers"
+m.screen.fill(1)
+m.screen.setPixel(5, 5, 2)
+m.screen.setPixel(6, 6, 7)
+seen = m._Palette.on_screen()
+got = [tuple(seen.get_at(p))[:3] for p in ((0, 0), (5, 5), (6, 6))]
+assert got == [(0x11, 0x22, 0x33), (0x44, 0x55, 0x66), m._Palette.colors[7]], got
+print("same")
+"""
+    from arcadebox import play
+    sdk = Path(play.__file__).parent / "sdk"
+    result = subprocess.run([sys.executable, "-c", code, str(game.folder / "_pygame")], capture_output=True, text=True,
+                            env={**os.environ, "PYTHONPATH": str(sdk), "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"})
+    assert "same" in result.stdout, result.stderr
 
 
 TWO = """

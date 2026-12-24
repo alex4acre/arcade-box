@@ -176,6 +176,7 @@ declare namespace image {
     function create(w: number, h: number): Image
     function getDimension(img: Image, dimension: Dimension): number
     function ofBuffer(data: Buffer): Image
+    function setPalette(colors: Buffer): void
     function screenImage(): Image
     function doubledFont(f: Font): Font
     function scaledFont(f: Font, size: number): Font

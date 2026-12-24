@@ -405,10 +405,37 @@ function binary(op, leftNode, rightNode, node) {
     return [`${at(leftNode, compare ? prec + 1 : prec)} ${word} ${at(rightNode, prec + 1)}`, prec]
 }
 
+// seen["a"], for something that isn't a list: the names aren't known until the game runs
+function isByName(node) {
+    const t = typeOf(node.expression)
+    if (isArray(node.expression) || isString(node.expression)) return false
+    return isString(node.argumentExpression) || !!checker.getIndexInfoOfType(t, ts.IndexKind.String)
+        || !(t.symbol && isAmbient(t.symbol))
+}
 function index(node) {
     if (isInt(node) || !/[/(]/.test(node.getText())) return plain(node)
     return `int(${plain(node)})`
 }
+
+// i++ inside a longer line, like list[i++]. The value is from before the step, or after it for ++i.
+function stepInside(node, before) {
+    let fn = node.parent
+    while (fn && !ts.isFunctionLike(fn) && !ts.isPropertyDeclaration(fn)) fn = fn.parent
+    if (fn && (ts.isPropertyDeclaration(fn) || ts.isArrowFunction(fn) && !ts.isBlock(fn.body)))
+        return problem(node, `"${node.getText()}" inside a longer line`)
+    let to = node.operand
+    while (ts.isParenthesizedExpression(to)) to = to.expression
+    const up = node.operator == K.PlusPlusToken, name = expr(to)[0]
+    let text = `(${name} := ${name} ${up ? "+" : "-"} 1)`
+    if (ts.isElementAccessExpression(to))
+        text = `mc_step_at(${plain(to.expression)}, ${index(to.argumentExpression)}, ${up ? 1 : -1})`
+    else if (name.includes(".")) {
+        const dot = name.lastIndexOf(".")
+        text = `mc_step(${name.slice(0, dot)}, "${name.slice(dot + 1)}", ${up ? 1 : -1})`
+    }
+    return before ? [`${text} ${up ? "-" : "+"} 1`, P.ADD] : [text, P.ATOM]
+}
+function hasStep(node) { return isStep(node) || !!ts.forEachChild(node, hasStep) }
 
 function expr(node) {
     switch (node.kind) {
@@ -443,6 +470,10 @@ function expr(node) {
         case K.ArrayLiteralExpression: return [`[${args(node.elements)}]`, P.ATOM]
         case K.SpreadElement: return [`*${at(node.expression, P.ATOM)}`, P.ATOM]
         case K.ObjectLiteralExpression: {
+            // {"a": 1} has names that may not be words
+            if (node.properties.some(p => p.name && ts.isStringLiteral(p.name) || p.name && ts.isNumericLiteral(p.name))
+                && node.properties.every(p => ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name)))
+                return [`mc_named({${node.properties.map(p => `${pyString(p.name.text)}: ${plain(p.initializer)}`).join(", ")}})`, P.ATOM]
             const parts = node.properties.map(p => {
                 if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) return `${safeProperty(p.name.text)}=${plain(p.initializer)}`
                 if (ts.isShorthandPropertyAssignment(p)) return `${safeProperty(p.name.text)}=${plain(p.name)}`
@@ -456,9 +487,9 @@ function expr(node) {
             if (node.operator == K.MinusToken) return [`-${at(node.operand, P.UNARY)}`, P.UNARY]
             if (node.operator == K.PlusToken) return expr(node.operand)
             if (node.operator == K.TildeToken) return [`~${isInt(node.operand) ? at(node.operand, P.UNARY) : `int(${plain(node.operand)})`}`, P.UNARY]
-            return problem(node, `"${node.getText()}" inside a longer line`)
+            return stepInside(node, false)
         }
-        case K.PostfixUnaryExpression: return problem(node, `"${node.getText()}" inside a longer line`)
+        case K.PostfixUnaryExpression: return stepInside(node, true)
         case K.BinaryExpression: {
             if (isAssignment(node)) return problem(node, `"${node.getText().slice(0, 40)}" inside a longer line`)
             return binary(node.operatorToken.kind, node.left, node.right, node)
@@ -468,6 +499,11 @@ function expr(node) {
             return [`${at(node.whenTrue, P.OR)} if ${cp < P.OR ? `(${c})` : c} else ${at(node.whenFalse, P.TERNARY)}`, P.TERNARY]
         }
         case K.ElementAccessExpression:
+            if (isByName(node)) {
+                const t = typeOf(node.expression)
+                if (t.flags & ts.TypeFlags.Any || t.isClass()) return problem(node, `"${node.getText().slice(0, 40)}"`)
+                return [`${at(node.expression, P.ATOM)}[${plain(node.argumentExpression)}]`, P.ATOM]
+            }
             if (mayMiss(node)) return [`mc_get(${plain(node.expression)}, ${plain(node.argumentExpression)})`, P.ATOM]
             return [`${at(node.expression, P.ATOM)}[${index(node.argumentExpression)}]`, P.ATOM]
         case K.PropertyAccessExpression: return property(node)
@@ -746,6 +782,7 @@ function change(node) {     // an assignment, ++ or --
         return
     }
     const plainOp = COMPOUND[op]
+    if (hasStep(node.left)) { problem(node, `"${node.getText().slice(0, 40)}"`); return }   // it could step twice
     if (!plainOp) { problem(node, `"${node.getText().slice(0, 40)}"`); return }
     if (plainOp == K.PlusToken && isString(node.left)) emit(`${target(node.left)} += ${isString(node.right) ? plain(node.right) : asText(node.right)}`)
     else if (BINARY[plainOp] && !(BITS.indexOf(plainOp) >= 0 && !(isInt(node.left) && isInt(node.right))) && !(plainOp == K.SlashToken && !isNonZero(node.right))) emit(`${target(node.left)} ${BINARY[plainOp][0]}= ${plain(node.right)}`)

@@ -113,6 +113,21 @@ def choose(output):
     set_volume(output, output.volume if output.volume >= VOLUMES[0] else 60)
 
 
+def restore(saved, volume_too):
+    """Go back to the saved output. False if it isn't there, or not yet."""
+    found = outputs()
+    output = next((o for o in found if o.id == saved.get("id") and o.name == saved.get("name")), None) \
+        or next((o for o in found if o.name == saved.get("name")), None)       # wpctl's numbers change
+    if not output:
+        return False
+    if volume_too and saved.get("volume") in range(1, 101):
+        output.volume = saved["volume"]
+        choose(output)
+    elif not output.chosen:
+        choose(output)
+    return True
+
+
 def next_volume(percent):
     return next((v for v in VOLUMES if v > percent), VOLUMES[0])
 

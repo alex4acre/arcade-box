@@ -11,6 +11,7 @@ The drawing rules (circles, lines, text) follow pxt-common-packages, Copyright
 import base64
 import functools
 import json
+import keyword
 import math
 import os
 import random
@@ -200,6 +201,17 @@ def mc_set(items, i, value):
         items[i] = value
 
 
+def mc_step(thing, name, by):
+    value = getattr(thing, name) + by
+    setattr(thing, name, value)
+    return value
+
+
+def mc_step_at(items, i, by):
+    items[i] += by
+    return items[i]
+
+
 def mc_pick(items):
     return random.choice(items) if items else None
 
@@ -212,8 +224,32 @@ def mc_compare(compare):
     return functools.cmp_to_key(compare)
 
 
+class _Object(types.SimpleNamespace):
+    """{a: 1} in TypeScript. It can also be used by name: seen["a"]"""
+    __eq__ = object.__eq__      # only the same as itself
+    __hash__ = object.__hash__
+
+    @staticmethod
+    def _field(key):
+        key = key if type(key) is str else mc_str(key)
+        return key + "_" if keyword.iskeyword(key) else key
+
+    def __getitem__(self, key):
+        return self.__dict__.get(self._field(key))
+
+    def __setitem__(self, key, value):
+        self.__dict__[self._field(key)] = value
+
+
 def mc_object(**fields):
-    return types.SimpleNamespace(**fields)
+    return _Object(**fields)
+
+
+def mc_named(fields):
+    made = _Object()
+    for key, value in fields.items():
+        made[key] = value
+    return made
 
 
 def mc_percent_chance(percent):
@@ -240,11 +276,23 @@ def parseColor(text):
 
 class _Palette:
     colors = [(0, 0, 0)] * 256
+    shown = None        # other colors, if the game changes them while it runs
 
     @classmethod
     def use(cls, hexes):
         colors = [parseColor(h) for h in (hexes or DEFAULT_PALETTE)][:16]
         cls.colors = colors + [(0, 0, 0)] * (256 - len(colors))
+        cls.shown = None
+
+    @classmethod
+    def on_screen(cls):
+        """The screen with the colors the game chose. Pictures all keep the same
+        palette, or copying from one to another would change color numbers."""
+        if not cls.shown:
+            return screen.surface
+        surface = pygame.image.fromstring(pygame.image.tostring(screen.surface, "P"), (W, H), "P")
+        surface.set_palette(cls.shown)
+        return surface
 
 
 _circles = {}
@@ -474,6 +522,13 @@ class image:
     @staticmethod
     def getDimension(picture, dimension):
         return picture.height if dimension else picture.width
+
+    @staticmethod
+    def setPalette(colors):
+        """Three bytes for each color: red, green and blue"""
+        data = bytes(colors)[:48]
+        new = [tuple(data[i:i + 3]) for i in range(0, len(data) - 2, 3)]
+        _Palette.shown = new + _Palette.colors[len(new):]
 
     @staticmethod
     def screenImage():
@@ -2809,8 +2864,8 @@ def _next_frame(frame):
 
 
 def _show(display):
-    display.fill(_Palette.colors[0])
-    display.blit(screen.surface, (0, 0))
+    display.fill((_Palette.shown or _Palette.colors)[0])
+    display.blit(_Palette.on_screen(), (0, 0))
     pygame.display.flip()
 
 
@@ -2869,6 +2924,7 @@ def _play(folder, files, display, controls):
     """One go at the game, until it restarts or the player leaves."""
     global rt, screen
     rt = _Runtime()
+    _Palette.shown = None
     rt.dialog_closed = False
     rt.others = [_PlayerInfo(n) for n in (2, 3, 4)]
     for player in _controllers:

@@ -3,6 +3,8 @@ import json
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 import zipfile
 from types import SimpleNamespace
 
@@ -122,6 +124,18 @@ def test_find_install_and_update(monkeypatch):
     fake.repo["pushed_at"], fake.version = "t2", "v2"
     [game] = github.find_games("me")
     assert game.version == "v2" != library.installed_games()[0].version
+
+
+def test_new_repositories(monkeypatch):
+    fake = FakeGitHub(monkeypatch)
+    fake.repo["size"] = 0
+    assert [g.name for g in github.find_games("me")] == ["Good Game"], "GitHub says 0 for a while"
+
+    def nothing_there(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 409, "Conflict", {}, None)
+    monkeypatch.undo()
+    monkeypatch.setattr(urllib.request, "urlopen", nothing_there)
+    assert github.scan_repo(fake.repo) == []
 
 
 def test_sources():
@@ -871,6 +885,23 @@ def test_sound_in_settings(app, monkeypatch):
     app.change_volume()
     finish_job(app)
     assert done[2:] == [("tv", 100), "chime"]
+
+    # It's remembered, and put back the next time, even if the TV takes a while.
+    monkeypatch.setattr(sound, "outputs", lambda: outputs[:1] if len(waits) < 2 else outputs)
+    monkeypatch.setattr(app_module, "time", SimpleNamespace(monotonic=time.monotonic, sleep=lambda s: waits.append(s)))
+    waits = []
+    outputs[1].volume = 100
+    app.save_sound((outputs, ""))
+    outputs[0].chosen, outputs[1].chosen, outputs[1].volume, outputs[1].id = True, False, 0, "tv-2"
+    done.clear()
+    again = App(windowed=True)
+    deadline = time.monotonic() + 5
+    while not done and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert done == ["tv-2"] and outputs[1].volume == 100 and len(waits) == 2
+    again.user = "someone-else"
+    again.save_settings()
+    assert json.loads(again.settings_file().read_text())["sound"]["name"] == "TV (HDMI)"
 
 
 # --- the Pi's own updates --------------------------------------------------
