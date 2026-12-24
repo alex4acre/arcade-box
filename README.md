@@ -34,6 +34,11 @@ controller, use a keyboard to get there. After that, pressing a button on a
 paired controller reconnects it, also after the Pi restarts. The Pi can't wake a
 sleeping controller by itself. **System > Controllers > Remove a controller** unpairs one.
 
+**System > Sleep and start** turns the screen black after a while without a
+button, and lets Bluetooth controllers sleep too. Any button on a controller or
+the keyboard wakes it, though a Bluetooth controller needs a few seconds. The Pi
+and the TV stay on. It doesn't fall asleep during a game.
+
 Joy-Cons work straight away, held sideways with SL and SR on top. A and B are
 the right and bottom buttons, X and Y the top and left ones, and the menu button
 is **-** or **+**. The first time you press a button on any other controller,

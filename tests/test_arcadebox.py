@@ -333,6 +333,7 @@ def app(monkeypatch, stick):
     monkeypatch.setattr(system, "pi_updates", lambda: None)
     monkeypatch.setattr(bluetooth, "status", lambda: ("", 1))
     monkeypatch.setattr(bluetooth, "let_controllers_back", lambda: True)
+    monkeypatch.setattr(bluetooth, "disconnect_controllers", lambda: None)
     monkeypatch.setattr(sound, "status", lambda: ([], "No sound here"))
     FakeGitHub(monkeypatch)
     controls_file().parent.mkdir(exist_ok=True)
@@ -384,8 +385,8 @@ assert sys.argv[0].endswith("main.py") and __name__ == "__main__"
     monkeypatch.setattr(app, "draw_working", lambda text, waited: seen.append((text, waited)))
     monkeypatch.setattr(pygame.display, "quit", lambda: seen.append("closed") or quit())
     app.start_game(app.games[0])
-    assert seen.index("closed") == len(seen) - 1 > 5
-    assert seen[0][0] == "Starting Good Game..." and seen[-2][1] > 0.6
+    assert "closed" not in seen, "it stays open behind the game, so the desktop doesn't show afterwards"
+    assert len(seen) > 5 and seen[0][0] == "Starting Good Game..." and seen[-1][1] > 0.6
     assert app.message[0] == "" and pygame.display.get_init()
 
 
@@ -843,6 +844,68 @@ def test_system_categories(app, stick):
     press(app, stick, 13)       # another screen
     press(app, stick, 12)
     assert app.tab == 2 and app.category is None and app.rows[2] == 0
+
+
+def test_sleep(app, stick, monkeypatch):
+    now, gone = [1000.0], []
+    monkeypatch.setattr(app_module, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: None))
+    monkeypatch.setattr(bluetooth, "disconnect_controllers", lambda: gone.append(1))
+
+    draw = app.draw
+
+    def wait(seconds):
+        app.draw = lambda: None     # it takes long, thousands of times
+        for _ in range(int(seconds)):
+            now[0] += 1
+            app.frame()
+        app.draw = draw
+    app.clock = SimpleNamespace(tick=lambda fps: None)
+    app.frame()
+    assert app.sleep_on and app.sleep_after == 15
+    wait(14 * 60)
+    press(app, stick, 11)
+    wait(14 * 60)
+    assert not app.asleep, "a button starts the wait again"
+    now[0] += 3600
+    app.frame()
+    assert not app.asleep, "a game was running"
+    wait(15 * 60 + 1)
+    assert app.asleep
+    wait(10)
+    assert not any(app.screen.get_at((x, y))[:3] != (0, 0, 0) for x in range(0, 640, 5) for y in range(0, 360, 5))
+    tab, row = app.tab, list(app.rows)
+    press(app, stick, 11)
+    assert not app.asleep and (app.tab, app.rows) == (tab, row), "the button only wakes it"
+
+    app.sleep_on = False
+    wait(3700)
+    assert not app.asleep
+    open_row(app, stick, "Go to sleep after")
+    assert "first" in app.message[0]
+    open_row(app, stick, "Sleep mode")
+    open_row(app, stick, "Go to sleep after")
+    assert app.sleep_after == 30
+    again = App(windowed=True)
+    assert again.sleep_on and again.sleep_after == 30
+    open_row(app, stick, "Sleep now")
+    app.frame()
+    assert app.asleep
+    pygame.event.post(pygame.event.Event(pygame.JOYDEVICEADDED, device_index=0))    # a Joy-Con comes back
+    app.frame()
+    assert not app.asleep
+    deadline = time.monotonic() + 5
+    while len(gone) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(gone) == 2
+
+
+def test_only_connected_controllers_are_disconnected(monkeypatch):
+    fake = FakeBluetooth(monkeypatch, Paired=True)
+    bluetooth.disconnect_controllers()
+    assert fake.calls == []
+    fake.joycon["Connected"] = True
+    bluetooth.disconnect_controllers()
+    assert fake.calls == ["Disconnect"]
 
 
 def test_shut_down(app, stick, monkeypatch):

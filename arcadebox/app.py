@@ -20,6 +20,8 @@ CHECK_EVERY = 6 * 60 * 60     # seconds between looks for a new Arcade Box
 CHECK_GAMES_EVERY = 60 * 60   # and for new versions of the games
 ROWS, ROW_H, LIST_TOP = 7, 34, 62
 LETTERS = ["abcdefghij", "klmnopqrst", "uvwxyz-", "0123456789"]
+SLEEP_TIMES = (5, 10, 15, 30, 60)   # minutes
+WAKING = (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.JOYBUTTONDOWN, pygame.JOYDEVICEADDED)
 MAX_SOURCES = 6         # other people, as many as fit in the menu
 # For passwords, one page at a time
 PAGES = [["abcdefghij", "klmnopqrst", "uvwxyz-_.@", "0123456789"],
@@ -92,6 +94,11 @@ class App:
             if isinstance(others, list) else []
         saved = settings.get("sound")
         self.saved_sound = saved if isinstance(saved, dict) else None
+        self.sleep_on = settings.get("sleep") is not False
+        after = settings.get("sleep_after")
+        self.sleep_after = after if after in SLEEP_TIMES else 15
+        self.asleep = None      # since when
+        self.active_at = self.frame_at = time.monotonic()
         self.restore_sound(True, tries=30)
         threading.Thread(target=self.wait_for_bluetooth, daemon=True).start()
         library.recover()
@@ -116,6 +123,8 @@ class App:
         self.screen = pygame.display.set_mode((W, H), flags)
         pygame.display.set_caption("Arcade Box")
         pygame.mouse.set_visible(self.windowed)
+        # The desktop doesn't notice controllers, so it could switch the TV off while someone plays.
+        pygame.display.set_allow_screensaver(False)
         self.fonts = {size: pygame.font.Font(None, size) for size in (18, 22, 26, 34)}
         self.controls = Controls(controls_file(), escape_quits=False)
         self.clock = pygame.time.Clock()
@@ -130,7 +139,8 @@ class App:
         return ([self.user] if self.user else []) + self.others
 
     def save_settings(self):
-        write_json(self.settings_file(), {"github_user": self.user, "sources": self.others, "sound": self.saved_sound})
+        write_json(self.settings_file(), {"github_user": self.user, "sources": self.others, "sound": self.saved_sound,
+                                          "sleep": self.sleep_on, "sleep_after": self.sleep_after})
 
     def save_sound(self, result):
         """Remember it here, because the Pi can forget after a restart or when the TV was off."""
@@ -319,7 +329,6 @@ class App:
         return [
             *((name, f"{note}  >".strip(), lambda n=name: self.open_category(n))
               for name, (note, _) in self.categories().items()),
-            ("Start when the Pi turns on", "On" if system.autostart_on() else "Off", self.toggle_autostart),
             ("Exit to desktop", "", self.close),
             ("Shut down", "", self.choose_power),
         ]
@@ -343,6 +352,12 @@ class App:
                 *self.bluetooth_rows(), ("Controller setup", "", self.choose_setup), *self.player_rows()]),
             "Sound": (found[0] if found else "", self.sound_rows()),
             "Updates": ("Ready" if self.update_ready else "", updates),
+            "Sleep and start": (f"Sleeps after {self.sleep_after} min" if self.sleep_on else "", [
+                ("Sleep mode", "On" if self.sleep_on else "Off", self.toggle_sleep),
+                ("Go to sleep after", f"{self.sleep_after} minutes", self.change_sleep) if self.sleep_on else
+                ("Go to sleep after", "Off", lambda: self.say("Turn on Sleep mode first."), DIM),
+                ("Sleep now", "", self.fall_asleep),
+                ("Start when the Pi turns on", "On" if system.autostart_on() else "Off", self.toggle_autostart)]),
         }
 
     def open_category(self, name):
@@ -354,6 +369,46 @@ class App:
             self.rows[2] = list(self.categories()).index(self.category)
         self.category = None
         self.say("")
+
+    def toggle_sleep(self):
+        self.sleep_on = not self.sleep_on
+        self.save_settings()
+        self.say(f"The screen goes black after {self.sleep_after} minutes without a button. Any button wakes it."
+                 if self.sleep_on else "It stays on until you turn it off.", GOOD)
+
+    def change_sleep(self):
+        self.sleep_after = SLEEP_TIMES[(SLEEP_TIMES.index(self.sleep_after) + 1) % len(SLEEP_TIMES)]
+        self.save_settings()
+
+    def fall_asleep(self):
+        """Black screen, and as little work as possible, until someone presses a button."""
+        self.asleep = time.monotonic()
+        self.say("")
+        self.controls.wait_for_release()
+        # Otherwise their batteries run down. A button connects them again.
+        threading.Thread(target=bluetooth.disconnect_controllers, daemon=True).start()
+
+    def doze(self, events):
+        if any(e.type in WAKING for e in events) or any(self.controls.pressed(b) for b in ACTIONS + EXTRAS):
+            self.asleep = None
+            self.controls.wait_for_release()    # this button was only for waking up
+            return
+        self.screen.fill((0, 0, 0))
+        if time.monotonic() - self.asleep < 6:
+            self.text("Sleeping. Press a button to wake up.", W // 2, H // 2 - 10, 22, DIM, center=True)
+        pygame.display.flip()
+        self.clock.tick(8)
+
+    def rest(self, events):
+        """Go to sleep after a while without anybody."""
+        now = time.monotonic()
+        # A long time since the last frame means a game was running.
+        if self.job or now - self.frame_at > 2 or any(e.type in WAKING for e in events) \
+                or any(self.controls.held(b) for b in ACTIONS + EXTRAS):
+            self.active_at = now
+        self.frame_at = now
+        if self.sleep_on and now - self.active_at >= self.sleep_after * 60:
+            self.fall_asleep()
 
     def choose_power(self):
         def go(restart):
@@ -575,17 +630,32 @@ class App:
                 self.draw_working(f"Starting {game.manifest.name}...", time.monotonic() - started)
                 pygame.display.flip()
 
+        self.say("")
+        menu_drawn = False
+
+        def playing(seconds):
+            """The window stays open behind the game, so the desktop doesn't show when that ends."""
+            nonlocal menu_drawn
+            if pygame.display.get_init():
+                pygame.event.get()          # or the desktop thinks Arcade Box hangs
+                if seconds > 2 and not menu_drawn:
+                    menu_drawn = True       # what's there at once when the game ends
+                    self.draw()
+
         starting()
         if pygame.display.get_driver() in ("KMSDRM", "kmsdrm", "fbcon", "directfb"):
             pygame.display.quit()       # Without a desktop, only one program can have the screen.
         try:
-            error = play(game.id, game.folder, game.manifest, starting, pygame.display.quit)
+            error = play(game.id, game.folder, game.manifest, starting, playing)
         finally:
-            self.open_screen()
+            if not pygame.display.get_init():
+                self.open_screen()
+            else:       # controllers may have come or gone, and buttons may still be down
+                pygame.event.get()
+                self.controls = Controls(controls_file(), escape_quits=False)
         if error:
             self.say(f"{game.manifest.name} stopped: {error}", BAD)
-        else:
-            self.say("")
+        self.draw()
 
     def play_id(self, gid):
         for game in self.games:
@@ -1021,6 +1091,10 @@ class App:
         if self.controls.quit:
             self.running = False
             return
+        if not self.asleep:
+            self.rest(events)
+        if self.asleep:
+            return self.doze(events)
         if self.job:
             try:
                 result, error = self.job.results.get_nowait()
@@ -1048,7 +1122,7 @@ class App:
         if self.user:
             self.refresh()
         while self.running:
-            if not self.job:
+            if not self.job and not self.asleep:
                 self.check_for_update()
                 self.check_bluetooth()
                 self.check_for_games()

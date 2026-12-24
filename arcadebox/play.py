@@ -34,10 +34,11 @@ def start_watcher(env):
 START_TIME = 40     # seconds. After that, a game that hasn't said it has a window gets the screen anyway
 
 
-def play(gid, folder, manifest, starting=lambda: None, shown=lambda: None):
+def play(gid, folder, manifest, starting=lambda: None, playing=lambda seconds: None):
     """Run a game until it ends. Returns "" or the end of its error message.
 
-    Calls starting() again and again until the game has a window, then shown().
+    Calls starting() again and again until the game has a window, and then
+    playing(), with how long that window has been there.
     """
     platform = PLATFORMS.get(manifest.type)
     if platform is None:
@@ -62,6 +63,7 @@ def play(gid, folder, manifest, starting=lambda: None, shown=lambda: None):
     env["ARCADE_SHOWN_FILE"] = str(signal_file)
     give_up = time.monotonic() + START_TIME
     stopped = waiting = False
+    shown_at = 0
     with open(log_path, "wb") as log:
         try:
             game = subprocess.Popen(command, cwd=folder, env=env,
@@ -74,13 +76,14 @@ def play(gid, folder, manifest, starting=lambda: None, shown=lambda: None):
             waiting = True
             while game.poll() is None:
                 if waiting and (signal_file.exists() or time.monotonic() > give_up):
-                    waiting = False
-                    shown()
+                    waiting, shown_at = False, time.monotonic()
                 if watcher.poll() == 10:
                     stopped = True
                     break
                 if waiting:
                     starting()
+                else:
+                    playing(time.monotonic() - shown_at)
                 time.sleep(0.03 if waiting else 0.1)
         finally:
             stop(game)

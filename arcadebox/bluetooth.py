@@ -289,6 +289,16 @@ def paired_controllers():
              bool(d.get("Connected"))) for path, d in found]
 
 
+def disconnect_controllers():
+    """Let them sleep. They stay paired, and come back when a button is pressed."""
+    try:
+        for path, _, connected in paired_controllers():
+            if connected:
+                _busctl("call", "org.bluez", path, "org.bluez.Device1", "Disconnect")
+    except BluetoothError:
+        pass
+
+
 def status():
     """(why Bluetooth can't be used or "", how many controllers are paired)"""
     try:
