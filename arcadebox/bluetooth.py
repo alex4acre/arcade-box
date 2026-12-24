@@ -193,19 +193,42 @@ def _reason(text):
     return text.strip().splitlines()[-1].split("failed: ")[-1][:40] if text.strip() else "no reason given"
 
 
+def _turn_on(adapter, wait):
+    if shutil.which("rfkill"):
+        subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True, timeout=10)
+    if not _adapter()[1].get("Powered"):
+        _busctl("set-property", "org.bluez", adapter, "org.bluez.Adapter1", "Powered", "b", "true")
+        wait(1)
+    return bool(_adapter()[1].get("Powered"))
+
+
+def _trust(path):
+    """Trusted controllers reconnect by themselves when a button is pressed. The
+    Pi turns others away, because nobody is there to say yes."""
+    return _busctl("set-property", "org.bluez", path, "org.bluez.Device1", "Trusted", "b", "true")[0]
+
+
+def let_controllers_back():
+    """Get ready for the paired controllers to reconnect, also those paired with
+    the desktop's menu. Returns False if Bluetooth isn't ready for that yet."""
+    try:
+        adapter = _adapter()[0]     # just after a restart, it may take a while to appear
+        paired = [(path, d) for path, found in _objects().items() if (d := found.get("org.bluez.Device1", {}))
+                  and d.get("Paired") and is_controller(d)]
+        ready = _turn_on(adapter, time.sleep) if paired else True
+    except (BluetoothError, OSError, subprocess.SubprocessError):
+        return False
+    return all([_trust(path) for path, d in paired if not d.get("Trusted")]) and ready
+
+
 def add_controller(progress, stop, seconds=SEARCH_SECONDS):
     """Find a controller in pairing mode and connect it. Returns its name, or
     "" if stop (an Event) was set first."""
     _check_installed()
     progress("Turning on Bluetooth...")
-    if shutil.which("rfkill"):
-        subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True, timeout=10)
-    adapter, state = _adapter()
-    if not state.get("Powered"):
-        _busctl("set-property", "org.bluez", adapter, "org.bluez.Adapter1", "Powered", "b", "true")
-        stop.wait(1)
-        if not _adapter()[1].get("Powered"):
-            raise BluetoothError("Bluetooth won't turn on. Restart the Pi and try again.")
+    adapter = _adapter()[0]
+    if not _turn_on(adapter, stop.wait):
+        raise BluetoothError("Bluetooth won't turn on. Restart the Pi and try again.")
 
     search, failed = _Search(), {}
     end = time.monotonic() + seconds
@@ -231,13 +254,13 @@ def add_controller(progress, stop, seconds=SEARCH_SECONDS):
                 search.asked = 0
                 stop.wait(0.5)
                 if device.get("Paired"):
+                    _trust(path)
                     if not _connect(path, stop, tries=1):
                         return name
                     # It has been paired with something else since, so start over.
                     _busctl("call", "org.bluez", adapter, "org.bluez.Adapter1", "RemoveDevice", "o", path)
                     break
-                # Trusted controllers reconnect by themselves when a button is pressed.
-                _busctl("set-property", "org.bluez", path, "org.bluez.Device1", "Trusted", "b", "true")
+                _trust(path)
                 ok, error = _busctl("call", "org.bluez", path, "org.bluez.Device1", "Pair", timeout=30)
                 if not ok and "already" not in error.lower() and not _device(path).get("Paired"):
                     failed[path] = f"{name} didn't pair ({_reason(error)}). Hold its button and try again."

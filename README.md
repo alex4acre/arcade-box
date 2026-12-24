@@ -31,7 +31,8 @@ To pair a new Bluetooth controller, choose **Settings > Add a controller** and
 hold its pairing button until the lights run. On a Joy-Con that's the tiny round
 button between SL and SR. Add two Joy-Cons one at a time. For the very first
 controller, use a keyboard to get there. After that, pressing a button on a
-paired controller reconnects it. **Settings > Remove a controller** unpairs one.
+paired controller reconnects it, also after the Pi restarts. The Pi can't wake a
+sleeping controller by itself. **Settings > Remove a controller** unpairs one.
 
 Joy-Cons work straight away, held sideways with SL and SR on top. A and B are
 the right and bottom buttons, X and Y the top and left ones, and the menu button

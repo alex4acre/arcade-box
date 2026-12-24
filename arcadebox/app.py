@@ -92,6 +92,7 @@ class App:
         saved = settings.get("sound")
         self.saved_sound = saved if isinstance(saved, dict) else None
         self.restore_sound(True, tries=30)
+        threading.Thread(target=self.wait_for_bluetooth, daemon=True).start()
         library.recover()
         self.reload_games()
         if not self.games:
@@ -662,6 +663,14 @@ class App:
         def look():
             self.update_ready = system.update_ready()
         threading.Thread(target=look, daemon=True).start()
+
+    @staticmethod
+    def wait_for_bluetooth():
+        """Just after the Pi starts, Bluetooth may not be there yet."""
+        for _ in range(20):
+            if bluetooth.let_controllers_back():
+                return
+            time.sleep(3)
 
     def check_bluetooth(self):
         """Keep the Settings up to date with what Bluetooth can do."""

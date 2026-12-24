@@ -332,6 +332,7 @@ def app(monkeypatch, stick):
     monkeypatch.setattr(system, "guess_github_user", lambda: "me")
     monkeypatch.setattr(system, "pi_updates", lambda: None)
     monkeypatch.setattr(bluetooth, "status", lambda: ("", 1))
+    monkeypatch.setattr(bluetooth, "let_controllers_back", lambda: True)
     monkeypatch.setattr(sound, "status", lambda: ([], "No sound here"))
     FakeGitHub(monkeypatch)
     controls_file().parent.mkdir(exist_ok=True)
@@ -637,7 +638,7 @@ class FakeBluetooth:
             (self.pi if path == self.adapter else self.joycon)[what] = True
         elif what == "Pair":
             self.joycon["Paired"] = True
-        elif what == "Connect" and "Trusted" not in self.calls:
+        elif what == "Connect" and "Pair" not in self.calls:
             return False, "Failed"          # it only knows its old Switch
         elif what == "Connect":
             self.joycon["Connected"] = True
@@ -648,12 +649,30 @@ class FakeBluetooth:
 
 @pytest.mark.parametrize("before, calls", [
     ({}, ["Powered", "Trusted", "Pair", "Connect", "closed"]),
-    ({"Paired": True}, ["Powered", "Connect", "RemoveDevice", "Trusted", "Pair", "Connect", "closed"]),
+    ({"Paired": True}, ["Powered", "Trusted", "Connect", "RemoveDevice", "Trusted", "Pair", "Connect", "closed"]),
 ])
 def test_add_a_controller(monkeypatch, before, calls):
     fake = FakeBluetooth(monkeypatch, **before)
     assert bluetooth.add_controller(lambda text: None, threading.Event(), seconds=9) == "Joy-Con (R)"
     assert fake.calls == calls
+
+
+def test_controllers_can_come_back_after_a_restart(monkeypatch):
+    monkeypatch.setattr(bluetooth.time, "sleep", lambda s: None)
+    fake = FakeBluetooth(monkeypatch, Paired=True)      # with the desktop's menu
+    assert bluetooth.let_controllers_back()
+    assert fake.calls == ["Powered", "Trusted"] and fake.joycon["Trusted"]
+    assert bluetooth.let_controllers_back() and len(fake.calls) == 2, "nothing left to do"
+
+    fake = FakeBluetooth(monkeypatch)
+    assert bluetooth.let_controllers_back() and not fake.calls, "Bluetooth stays off if there's nothing to come back"
+    monkeypatch.setattr(bluetooth, "_objects", lambda: {})
+    assert not bluetooth.let_controllers_back(), "the Pi is still starting"
+
+    def not_running():
+        raise bluetooth.BluetoothError("Bluetooth isn't running on this Pi.")
+    monkeypatch.setattr(bluetooth, "_objects", not_running)
+    assert not bluetooth.let_controllers_back(), "try again later"
 
 
 def test_reads_what_real_devices_send(monkeypatch):
