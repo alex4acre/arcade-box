@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pygame
 
+import game_shown
 import makecode_font
 from arcade_input import Controls
 
@@ -2795,7 +2796,7 @@ def _play(folder, files, display, controls):
 
 
 # names in this file that games shouldn't see
-PRIVATE = set("""makecode_animation makecode_effects base64 functools json math os random re sys threading time types Path pygame makecode_font Controls numpy W H FRAME
+PRIVATE = set("""game_shown makecode_animation makecode_effects base64 functools json math os random re sys threading time types Path pygame makecode_font Controls numpy W H FRAME
 RATE DEFAULT_PALETTE Font PRIVATE run rt screen annotations parseColor""".split())
 
 
@@ -2815,6 +2816,7 @@ def run(folder, files, title="", palette=None):
     if pygame.mixer.get_init():
         pygame.mixer.set_num_channels(24)
     display = pygame.display.set_mode((W, H), pygame.SCALED | pygame.FULLSCREEN)
+    game_shown.tell()
     pygame.display.set_caption(title)
     pygame.mouse.set_visible(False)
     controls = Controls()

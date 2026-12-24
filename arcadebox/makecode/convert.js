@@ -540,6 +540,8 @@ function arrayCall(node, fn, name, a) {
     const items = counted ? `enumerate(${list})` : list
     const one = v => counted ? `mc_i, ${v}` : v
     const test = (f, body) => body ? condition(body)[0] : `${at(f, P.ATOM)}(mc_item${counted ? ", mc_i" : ""})`
+    // "x if a else b" needs brackets after the "if" of a list
+    const only = (f, body) => { const [text, level] = body ? condition(body) : [test(f), P.ATOM]; return level < P.OR ? `(${text})` : text }
     switch (name) {
         case "push": return [`${list}.append(${args(a)})`, P.ATOM]
         case "pop": return [`${list}.pop()`, P.ATOM]
@@ -556,11 +558,11 @@ function arrayCall(node, fn, name, a) {
         case "sort":
             if (!ts.isExpressionStatement(node.parent)) return problem(node, '"sort" inside a longer line')
             return [a[0] ? `${list}.sort(key=mc_compare(${plain(a[0])}))` : `${list}.sort()`, P.ATOM]
-        case "filter": return each(a[0], (v, b) => [`[${v} for ${one(v)} in ${items} if ${test(a[0], b)}]`, P.ATOM])
+        case "filter": return each(a[0], (v, b) => [`[${v} for ${one(v)} in ${items} if ${only(a[0], b)}]`, P.ATOM])
         case "map": return each(a[0], (v, b) => [`[${b ? plain(b) : test(a[0])} for ${one(v)} in ${items}]`, P.ATOM])
         case "some": return each(a[0], (v, b) => [`any(${test(a[0], b)} for ${one(v)} in ${items})`, P.ATOM])
         case "every": return each(a[0], (v, b) => [`all(${test(a[0], b)} for ${one(v)} in ${items})`, P.ATOM])
-        case "find": return each(a[0], (v, b) => [`next((${v} for ${one(v)} in ${items} if ${test(a[0], b)}), None)`, P.ATOM])
+        case "find": return each(a[0], (v, b) => [`next((${v} for ${one(v)} in ${items} if ${only(a[0], b)}), None)`, P.ATOM])
         case "forEach": return [`mc_each(${list}, ${plain(a[0])}${counts(a[0]) ? ", True" : ""})`, P.ATOM]
         case "reduce": return [`mc_reduce(${list}, ${plain(a[0])}, ${plain(a[1])}${checker.getSignaturesOfType(typeOf(a[0]), ts.SignatureKind.Call)[0].parameters.length > 2 ? ", True" : ""})`, P.ATOM]
         case "fill": return [`mc_fill(${list}, ${args(a)})`, P.ATOM]

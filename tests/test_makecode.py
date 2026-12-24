@@ -93,6 +93,8 @@ check("loops", total + "," + k)
 const list = [3, 1, 2]
 list.sort((a, b) => b - a)
 list.insertAt(1, 9)
+const near = 2
+check("either", list.filter(n => near > 1 ? n < 3 : n > 3).length + "," + list.find(n => near > 1 ? n > 5 : n < 5))
 check("lists", list.filter(n => n > 1).map(n => n * 2).join("-") + list.indexOf(5) + list.length)
 function kind(n: number) {
     switch (n) { case 1: case 2: return "low"; case 3: { return "three" } default: return "high" }
@@ -113,7 +115,7 @@ def test_language(install, home):
     assert saved == {
         "early": "7", "class": "Cat says meow Bird says tweet!2", "namespace": "9",
         "divide": "3,3.5,-3,-1,-2,3", "bits": "-2147483648,15,-5,2", "truth": "yesno2",
-        "loops": "918,4", "lists": "6-18-4-14", "switch": "lowthreehigh", "closures": "0,3,6",
+        "loops": "918,4", "either": "2,9", "lists": "6-18-4-14", "switch": "lowthreehigh", "closures": "0,3,6",
         "names": "65bell", "compare": "true"}
     assert "NoneType" in error
 

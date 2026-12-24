@@ -4,13 +4,16 @@ import subprocess
 import threading
 import time
 import zipfile
+from types import SimpleNamespace
 
 import pygame
 import pytest
 
+from arcadebox import app as app_module
 from arcadebox import bluetooth, github, library, system
 from arcadebox.app import App
 from arcadebox.paths import controls_file
+from arcadebox.platforms import PLATFORMS
 from arcadebox.play import play
 from arcadebox.sdk.arcade_input import Controls
 
@@ -337,6 +340,52 @@ def finish_job(app):
     while app.job and time.monotonic() < deadline:
         app.frame()
     assert not app.job
+
+
+def test_the_window_stays_until_the_game_has_one(app, monkeypatch):
+    install({"game.json": GOOD, "main.py": """
+import sys, time, pygame, helper
+time.sleep(0.7)
+pygame.init()
+pygame.display.set_mode((64, 64))
+time.sleep(0.5)
+assert sys.argv[0].endswith("main.py") and __name__ == "__main__"
+""", "helper.py": ""})
+    app.reload_games()
+    seen, quit = [], pygame.display.quit
+    monkeypatch.setattr(app, "draw_working", lambda text, waited: seen.append((text, waited)))
+    monkeypatch.setattr(pygame.display, "quit", lambda: seen.append("closed") or quit())
+    app.start_game(app.games[0])
+    assert seen.index("closed") == len(seen) - 1 > 5
+    assert seen[0][0] == "Starting Good Game..." and seen[-2][1] > 0.6
+    assert app.message[0] == "" and pygame.display.get_init()
+
+
+def test_converts_again_before_playing(app, monkeypatch):
+    """After an update a MakeCode game is converted again, with Bigfoot on the screen."""
+    makecode, game = PLATFORMS["makecode"], SimpleNamespace(folder="x", manifest=SimpleNamespace(name="Hop", type="makecode"))
+    started, go = [], threading.Event()
+    monkeypatch.setattr(app, "start_game", started.append)
+    monkeypatch.setattr(makecode, "ready", lambda folder: False)
+    monkeypatch.setattr(makecode, "build", lambda folder, manifest: go.wait(10))
+    drawn = []
+    monkeypatch.setattr(app_module.bigfoot, "walking", lambda now: drawn.append(now) or pygame.Surface((240, 132)))
+    app.play(game)
+    app.frame()
+    assert not drawn and not started        # nothing flashes up for quick work
+    app.job.since -= 1
+    app.frame()
+    assert drawn and not started
+    go.set()
+    finish_job(app)
+    assert started == [game]
+
+    def fail(folder, manifest):
+        raise ValueError("no luck")
+    monkeypatch.setattr(makecode, "build", fail)
+    app.play(game)
+    finish_job(app)
+    assert "no luck" in app.message[0] and len(started) == 1
 
 
 def test_whole_trip_with_only_a_controller(app, stick, monkeypatch):

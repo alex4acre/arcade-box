@@ -1,12 +1,13 @@
 """The kinds of games Arcade Box can run.
 
-To add a platform (TIC-80, ...), write a class with the same two
+To add a platform (TIC-80, ...), write a class with the same three
 methods and add it to PLATFORMS. A game picks one with "type" in game.json. MakeCode Arcade games
 don't need a game.json: their own pxt.json is enough.
 """
 import sys
 
 from .makecode import MakeCodePlatform
+from .paths import SDK_DIR
 
 
 class PygamePlatform:
@@ -23,8 +24,12 @@ class PygamePlatform:
             except ValueError as e:
                 raise ValueError(f"{name} can't be read: {e}")
 
+    def ready(self, folder):
+        """Can it start right away?"""
+        return True
+
     def command(self, folder, manifest):
-        return [sys.executable, str(folder / manifest.main)]
+        return [sys.executable, str(SDK_DIR / "game_shown.py"), str(folder / manifest.main)]
 
 
 PLATFORMS = {"pygame": PygamePlatform(), "makecode": MakeCodePlatform()}

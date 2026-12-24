@@ -108,11 +108,15 @@ class MakeCodePlatform:
             "name": manifest.name, "files": result["files"], "palette": palette if good else None,
             "converter": converter_version()})
 
-    def command(self, folder, manifest):
+    def ready(self, folder):
+        """False when it was converted by another version of the converter."""
         try:
             build = json.loads((folder / OUT / "build.json").read_bytes())
         except (OSError, ValueError):
-            build = {}
-        if build.get("converter") != converter_version():
+            return False
+        return build.get("converter") == converter_version()
+
+    def command(self, folder, manifest):
+        if not self.ready(folder):
             self.build(folder, manifest)
         return [sys.executable, str(SDK_DIR / "makecode_player.py"), str(folder)]

@@ -1,11 +1,12 @@
 """The Arcade Box screens. Drawn at 640x360 and scaled up to fit the TV."""
+import os
 import queue
 import threading
 import time
 
 import pygame
 
-from . import bluetooth, github, library, system
+from . import bigfoot, bluetooth, github, library, system
 from .paths import controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
@@ -40,6 +41,7 @@ class Job:
     def __init__(self, work, done):
         self.done = done
         self.text = "Working..."
+        self.since = time.monotonic()
         self.results = queue.Queue()
         threading.Thread(target=self._run, args=(work,), daemon=True).start()
 
@@ -99,6 +101,8 @@ class App:
         return data_dir() / "settings.json"
 
     def open_screen(self):
+        # A window that pops up mustn't send this one, or a game, to the background.
+        os.environ.setdefault("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0")
         pygame.display.init()
         pygame.font.init()
         pygame.joystick.init()
@@ -133,14 +137,14 @@ class App:
         image = font.render(text, True, color)
         self.screen.blit(image, (x - image.get_width() // 2 if center else x, y))
 
-    def wrapped(self, text, x, y, width, size=18, color=DIM, lines=5):
+    def wrapped(self, text, x, y, width, size=18, color=DIM, lines=5, center=False):
         line = ""
         for word in text.split() + [None]:
             if word and self.fonts[size].size(f"{line} {word}")[0] <= width:
                 line = f"{line} {word}".strip()
                 continue
             if lines and line:
-                self.text(line, x, y, size, color, width)
+                self.text(line, x, y, size, color, width, center)
                 y, lines = y + size, lines - 1
             line = word or ""
         return y
@@ -179,16 +183,27 @@ class App:
             [self.draw_games, self.draw_remote, self.draw_settings][self.tab]()
         if self.dialog:
             self.draw_dialog()
-        message, color = (self.job.text, ACCENT) if self.job else self.message
-        if message:
+        message, color = self.message
+        if self.job:
+            waited = time.monotonic() - self.job.since
+            if waited >= 0.25:      # don't flash up for something quick
+                self.draw_working(self.job.text, waited)
+        elif message:
             if self.fonts[22].size(message)[0] <= W - 40:
                 pygame.draw.rect(self.screen, PANEL, (0, H - 54, W, 26))
                 self.text(message, 20, H - 49, 22, color)
             else:
                 pygame.draw.rect(self.screen, PANEL, (0, H - 88, W, 60))
                 self.wrapped(message, 20, H - 84, W - 40, 18, color, lines=3)
-        self.text(self.hints(), 20, H - 21, 18, DIM)
+        self.text("" if self.job else self.hints(), 20, H - 21, 18, DIM)
         pygame.display.flip()
+
+    def draw_working(self, text, waited):
+        """Bigfoot walks until the work is done."""
+        self.screen.fill((45, 45, 45), special_flags=pygame.BLEND_RGB_MULT)     # dim what is behind him
+        picture = bigfoot.walking(waited)
+        self.screen.blit(picture, ((W - picture.get_width()) // 2, 86))
+        self.wrapped(text, W // 2, 314, W - 80, 26, ACCENT, lines=3, center=True)
 
     def hints(self):
         if self.typing is not None:
@@ -418,12 +433,41 @@ class App:
         self.start_job(lambda progress: github.download_and_install(game, progress), done)
 
     def play(self, game):
-        self.screen.fill(BG)
-        self.text(f"Starting {game.manifest.name}...", W // 2, 160, 34, ACCENT, center=True)
-        pygame.display.flip()
-        pygame.display.quit()   # Hand the screen to the game.
+        """Start a game. After an update, some have to be converted again first."""
+        platform = PLATFORMS.get(game.manifest.type)
+        if not platform or platform.ready(game.folder):
+            return self.start_game(game)
+
+        def convert(progress):
+            progress(f"Getting {game.manifest.name} ready...")
+            try:
+                platform.build(game.folder, game.manifest)
+            except ValueError as e:
+                return str(e)
+            return ""
+
+        def done(problem):
+            if problem:
+                return self.say(f"{game.manifest.name} can't start: {problem}", BAD)
+            self.start_game(game)
+        self.start_job(convert, done)
+
+    def start_game(self, game):
+        started = time.monotonic()
+
+        def starting():
+            """Keep the window up, so the desktop doesn't show while the game starts."""
+            if pygame.display.get_init():
+                pygame.event.get()
+                self.screen.fill(BG)
+                self.draw_working(f"Starting {game.manifest.name}...", time.monotonic() - started)
+                pygame.display.flip()
+
+        starting()
+        if pygame.display.get_driver() in ("KMSDRM", "kmsdrm", "fbcon", "directfb"):
+            pygame.display.quit()       # Without a desktop, only one program can have the screen.
         try:
-            error = play(game.id, game.folder, game.manifest)
+            error = play(game.id, game.folder, game.manifest, starting, pygame.display.quit)
         finally:
             self.open_screen()
         if error:
