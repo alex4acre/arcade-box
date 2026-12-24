@@ -10,7 +10,7 @@ import pygame
 import pytest
 
 from arcadebox import app as app_module
-from arcadebox import bluetooth, github, library, system
+from arcadebox import bluetooth, github, library, sound, system
 from arcadebox.app import App
 from arcadebox.paths import controls_file
 from arcadebox.platforms import PLATFORMS
@@ -318,6 +318,7 @@ def app(monkeypatch, stick):
     monkeypatch.setattr(system, "guess_github_user", lambda: "me")
     monkeypatch.setattr(system, "pi_updates", lambda: None)
     monkeypatch.setattr(bluetooth, "status", lambda: ("", 1))
+    monkeypatch.setattr(sound, "status", lambda: ([], "No sound here"))
     FakeGitHub(monkeypatch)
     controls_file().parent.mkdir(exist_ok=True)
     controls_file().write_text(json.dumps({"joycon": {
@@ -407,7 +408,7 @@ def test_whole_trip_with_only_a_controller(app, stick, monkeypatch):
     press(app, stick, 0)            # remove
     assert app.games == []
     press(app, stick, 12)           # Settings
-    for _ in range(7):
+    for _ in range(8):
         press(app, stick, 11)
     press(app, stick, 0)            # exit
     assert not app.running
@@ -779,6 +780,99 @@ def test_add_and_remove_in_settings(app, stick, monkeypatch):
     assert removed == ["/1"] and "removed" in app.message[0]
 
 
+# --- sound -----------------------------------------------------------------
+
+PACTL = {"info": "Server Name: x\nDefault Sink: alsa_output.platform-bcm2835_audio.stereo-fallback\n", "list": """Sink #0
+\tState: IDLE
+\tName: alsa_output.platform-bcm2835_audio.stereo-fallback
+\tDescription: Built-in Audio Stereo
+\tMute: yes
+\tVolume: front-left: 26214 /  40% / -23.88 dB,   front-right: 26214 /  40% / -23.88 dB
+\t        balance 0.00
+\tBase Volume: 65536 / 100% / 0.00 dB
+\tProperties:
+\t\tdevice.description = "Built-in Audio Stereo"
+
+Sink #1
+\tState: SUSPENDED
+\tName: alsa_output.platform-3f902000.hdmi.hdmi-stereo
+\tDescription: Built-in Audio Digital Stereo (HDMI)
+\tMute: no
+\tVolume: mono: 0 /   0% / -inf dB
+"""}
+WPCTL = """PipeWire 'pipewire-0' [1.0.5]
+ \u2514\u2500 Clients:
+        33. wpctl                               [1.0.5]
+
+Audio
+ \u251c\u2500 Devices:
+ \u2502      41. Built-in Audio                      [alsa]
+ \u2502
+ \u251c\u2500 Sinks:
+ \u2502      32. Built-in Audio Stereo               [vol: 1.00 MUTED]
+ \u2502  *   34. Built-in Audio Digital Stereo (HDMI) [vol: 0.40]
+ \u2502
+ \u251c\u2500 Sources:
+ \u2502  *   50. A microphone                        [vol: 1.00]
+
+Video
+ \u2514\u2500 Streams:
+"""
+
+
+def test_sound_outputs(monkeypatch):
+    ran = []
+
+    def fake_run(*args):
+        ran.append(args)
+        return WPCTL if args[0] == "wpctl" else PACTL.get(args[1], "")
+    monkeypatch.setattr(sound, "_run", fake_run)
+    tools = {"pactl"}
+    monkeypatch.setattr(sound.shutil, "which", lambda name: name in tools)
+    jack, tv = sound.outputs()
+    assert (jack.name, jack.volume, jack.muted, jack.chosen) == ("Headphone jack", 40, True, True)
+    assert (tv.name, tv.volume, tv.muted, tv.chosen) == ("TV (HDMI)", 0, False, False)
+    ran.clear()
+    sound.choose(tv)
+    assert ran == [("pactl", "set-default-sink", tv.id), ("pactl", "set-sink-volume", tv.id, "60%"),
+                   ("pactl", "set-sink-mute", tv.id, "0")], "not at volume 0"
+
+    tools = {"wpctl"}
+    assert [(o.id, o.name, o.volume, o.muted, o.chosen) for o in sound.outputs()] == [
+        ("32", "Headphone jack", 100, True, False), ("34", "TV (HDMI)", 40, False, True)]
+    tools = set()
+    assert sound.status()[0] == [] and "speaker icon" in sound.status()[1]
+    assert [sound.next_volume(v) for v in (0, 20, 45, 100, 130)] == [20, 40, 60, 20, 20]
+
+
+def test_sound_in_settings(app, monkeypatch):
+    app.sound = [], "No sound here"
+    [(_, note, action, _)] = app.sound_rows()
+    action()
+    assert note == "Not available" and app.message[0] == "No sound here"
+
+    outputs = [sound.Output("jack", "Headphone jack", 40, False, True), sound.Output("tv", "TV (HDMI)", 80, False, False)]
+    done = []
+    monkeypatch.setattr(sound, "status", lambda: (outputs, ""))
+    monkeypatch.setattr(sound, "chime", lambda: done.append("chime"))
+    monkeypatch.setattr(sound, "set_volume", lambda output, percent: done.append((output.id, percent)))
+
+    def choose(output):
+        done.append(output.id)
+        for o in outputs:
+            o.chosen = o is output
+    monkeypatch.setattr(sound, "choose", choose)
+    app.sound = outputs, ""
+    assert [r[1] for r in app.sound_rows()] == ["Headphone jack", "40%"]
+    app.choose_sound()
+    app.dialog[1][1][1]()
+    finish_job(app)
+    assert done == ["tv", "chime"] and [r[1] for r in app.sound_rows()] == ["TV (HDMI)", "80%"]
+    app.change_volume()
+    finish_job(app)
+    assert done[2:] == [("tv", 100), "chime"]
+
+
 # --- the Pi's own updates --------------------------------------------------
 
 def test_pi_updates_ask_for_a_password(app, stick, monkeypatch):
@@ -808,7 +902,7 @@ def test_pi_updates_ask_for_a_password(app, stick, monkeypatch):
         press(app, stick, 0)
 
     choose("Automatic Pi updates")
-    assert app.typing == "" and len(app.settings_rows()) == 9
+    assert app.typing == "" and len(app.settings_rows()) == 10
     key("Done")
     finish_job(app)
     assert not state.on and "password" in app.message[0]

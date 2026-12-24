@@ -6,7 +6,7 @@ import time
 
 import pygame
 
-from . import bigfoot, bluetooth, github, library, system
+from . import bigfoot, bluetooth, github, library, sound, system
 from .paths import controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
@@ -48,7 +48,7 @@ class Job:
     def _run(self, work):
         try:
             self.results.put((work(self._progress), ""))
-        except (github.GitHubError, bluetooth.BluetoothError) as e:
+        except (github.GitHubError, bluetooth.BluetoothError, sound.SoundError) as e:
             self.results.put((None, str(e)))
         except Exception as e:  # Show it instead of waiting forever.
             self.results.put((None, f"Something went wrong: {e}"))
@@ -81,6 +81,7 @@ class App:
         self.check_at = 0
         self.bluetooth = "", 1  # what bluetooth.status() last said
         self.bluetooth_at = 0
+        self.sound = [], ""     # what sound.status() last said
         self.looking = None     # a quiet look for new versions of the games
         self.look_at = time.monotonic() + CHECK_GAMES_EVERY
         settings = read_json(self.settings_file(), {})
@@ -287,6 +288,7 @@ class App:
             *self.bluetooth_rows(),
             ("Controller setup", "", self.choose_setup),
             *self.player_rows(),
+            *self.sound_rows(),
             ("Start when the Pi turns on", "On" if system.autostart_on() else "Off", self.toggle_autostart),
             ("Update and restart", "Ready" if self.update_ready else "", self.update_app),
         ]
@@ -310,6 +312,49 @@ class App:
             remove = ("Remove a controller", "Not available" if problem else "None paired",
                       lambda: self.say(why), DIM)
         return [add, remove]
+
+    def sound_rows(self):
+        found, problem = self.sound
+        if not found:
+            return [("Sound", "Not available" if problem else "", lambda: self.say(problem or "Looking..."), DIM)]
+        now = next((o for o in found if o.chosen), None)
+        rows = [("Sound comes out of", now.name if now else "Choose", self.choose_sound)]
+        if now:
+            rows.append(("Volume  (A: louder)", "Muted" if now.muted else f"{now.volume}%", self.change_volume))
+        return rows
+
+    def choose_sound(self):
+        def pick(output):
+            def work(progress):
+                progress(f"Playing three notes on: {output.name}")
+                sound.choose(output)
+                sound.chime()
+                return sound.status()
+
+            def done(result):
+                self.sound = result
+                self.say(f"Did you hear three notes from {output.name}? If not, choose another, or turn that up.", GOOD)
+            self.start_job(work, done)
+
+        self.open_dialog("Where should the sound come out?", [
+            (o.name + ("  (now)" if o.chosen else ""), lambda o=o: pick(o)) for o in self.sound[0][:6]]
+            + [("Cancel", lambda: None)])
+
+    def change_volume(self):
+        output = next((o for o in self.sound[0] if o.chosen), None)
+        if not output:
+            return
+        percent = output.volume if output.muted and output.volume else sound.next_volume(output.volume)
+
+        def work(progress):
+            progress(f"Volume {percent}%")
+            sound.set_volume(output, percent)
+            sound.chime()
+            return sound.status()
+
+        def done(result):
+            self.sound = result
+        self.start_job(work, done)
 
     def player_rows(self):
         """Who is player 1, once there are two controllers."""
@@ -598,6 +643,8 @@ class App:
 
         def look():
             self.bluetooth = bluetooth.status()
+            if not self.job:        # or it could undo what was just chosen
+                self.sound = sound.status()
         threading.Thread(target=look, daemon=True).start()
 
     def check_for_games(self):

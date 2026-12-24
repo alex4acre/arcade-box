@@ -40,6 +40,10 @@ Arcade Box asks you to press each control once. Hold the controller the way you'
 this in **Settings > Controller setup**, which also puts a Joy-Con back to
 the standard buttons.
 
+**Settings > Sound comes out of** picks the TV or the headphone jack, and plays
+three notes so you know it works. **Volume** is just below it. MakeCode games
+with songs also have **Music** in their pause menu.
+
 **Settings > Automatic Pi updates** keeps the operating system up to date. The
 Pi installs updates by itself about once a day, with Debian's
 `unattended-upgrades`, even when Arcade Box is closed. You can choose whether it
