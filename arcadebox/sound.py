@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pygame
 
+from .paths import data_dir
+
 VOLUMES = (20, 40, 60, 80, 100)
 RATE = 44100
 
@@ -145,16 +147,85 @@ def screen_connected():
     return False
 
 
+def cards():
+    """The sound cards Linux itself knows, as text."""
+    try:
+        return Path("/proc/asound/cards").read_text()
+    except OSError:
+        return ""
+
+
+def hdmi_missing(found):
+    """Could there be HDMI sound here, that isn't among these outputs?"""
+    return not any("HDMI" in o.name for o in found) and (screen_connected() or "hdmi" in cards().lower())
+
+
+def switch_on_hdmi():
+    """An HDMI card can be there but switched off (its profile, as pactl calls it)."""
+    if not shutil.which("pactl"):
+        return
+    for part in re.split(r"^Card #\d+$", _run("pactl", "list", "cards"), flags=re.M)[1:]:
+        name = re.search(r"^\tName: (.+)$", part, re.M)
+        active = re.search(r"^\tActive Profile: (.+)$", part, re.M)
+        if not name or "hdmi" not in part.lower() or active and "output:" in active.group(1):
+            continue
+        profiles = [(available != "no", int(priority), profile) for profile, priority, available in re.findall(
+            r"^\t\t(output:\S+): .*\(sinks: [1-9]\d*, sources: \d+, priority: (\d+)(?:, available: (\w+))?\)", part, re.M)
+            if "hdmi" in profile or "stereo" in profile]
+        if profiles:
+            _run("pactl", "set-card-profile", name.group(1), max(profiles)[2])
+
+
 def look_again():
-    """Restart what finds the outputs. If the TV was off when it looked, it can miss HDMI for good."""
-    for service in ("wireplumber", "pipewire-media-session", "pulseaudio"):
+    """Bring HDMI sound back. If the TV was off when the Pi looked, it can miss it for good."""
+    notes = []
+
+    def attempt(what, action):
         try:
-            if subprocess.run(["systemctl", "--user", "--quiet", "is-active", service], timeout=10).returncode == 0:
-                subprocess.run(["systemctl", "--user", "restart", service], capture_output=True, timeout=30)
-                time.sleep(3)
+            action()
+            notes.append(f"{what}: {[o.name for o in outputs()]}")
+        except SoundError as e:
+            notes.append(f"{what}: {e}")
+        return any("HDMI" in o.name for o in status()[0])
+
+    def restart():
+        for service in ("wireplumber", "pipewire-media-session", "pulseaudio"):
+            try:
+                if subprocess.run(["systemctl", "--user", "--quiet", "is-active", service], timeout=10).returncode == 0:
+                    subprocess.run(["systemctl", "--user", "restart", service], capture_output=True, timeout=30)
+                    notes.append(f"restarted {service}")
+                    time.sleep(3)
+                    return
+            except (OSError, subprocess.SubprocessError):
                 return
-        except (OSError, subprocess.SubprocessError):
-            return
+    if not attempt("switched on", switch_on_hdmi):
+        attempt("restarted", restart)
+        attempt("switched on again", switch_on_hdmi)
+    _write_log(notes)
+
+
+def _write_log(notes):
+    """What someone would need to find out why there's no HDMI sound."""
+    parts = [time.ctime(), *notes, f"TV connected: {screen_connected()}", cards()]
+    for command in (["pactl", "info"], ["pactl", "list", "cards"], ["wpctl", "status"]):
+        if shutil.which(command[0]):
+            try:
+                parts.append(f"--- {' '.join(command)}\n{_run(*command)}")
+            except SoundError as e:
+                parts.append(f"--- {' '.join(command)}: {e}")
+    try:
+        (data_dir() / "logs").mkdir(exist_ok=True)
+        (data_dir() / "logs" / "sound.log").write_text("\n".join(parts))
+    except OSError:
+        pass
+
+
+def why_no_hdmi():
+    if not screen_connected():
+        return "The Pi doesn't see the TV on the HDMI cable. Is the TV on?"
+    if "hdmi" not in cards().lower():
+        return "HDMI sound is switched off in the Pi's own setup (config.txt)."
+    return "The Pi sees the TV, but gets no HDMI sound. Leave the TV on and choose System > Shut down > Restart."
 
 
 def next_volume(percent):

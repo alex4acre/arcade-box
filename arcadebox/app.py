@@ -109,6 +109,7 @@ class App:
         self.check_at = 0
         self.bluetooth = "", 1  # what bluetooth.status() last said
         self.bluetooth_at = 0
+        self.hdmi_missing = False
         self.sound = [], ""     # what sound.status() last said
         self.looking = None     # a quiet look for new versions of the games
         self.look_at = time.monotonic() + CHECK_GAMES_EVERY
@@ -647,9 +648,10 @@ class App:
     def sound_rows(self):
         found, problem = self.sound
         tune = ("Menu music", self.music, self.change_music)
-        waiting = self.saved_sound and not sound.find(self.saved_sound, found) and self.saved_sound.get("name")
-        if not found and waiting and problem:
-            return [("Sound comes out of", f"{waiting} is missing", self.find_sound, DIM), tune]
+        missing = self.missing_sound()
+        waiting = missing and missing is self.saved_sound
+        if not found and missing and problem:
+            return [("Sound comes out of", f"{missing['name']} is missing", self.find_sound, DIM), tune]
         if not found:
             return [tune, ("Sound", "Not available" if problem else "", lambda: self.say(problem or "Looking..."), DIM)]
         now = next((o for o in found if o.chosen), None)
@@ -677,32 +679,41 @@ class App:
                 self.say(f"Did you hear three notes from {output.name}? If not, choose another, or turn that up.", GOOD)
             self.start_job(work, done, silent=True)
 
+        missing = self.missing_sound()
         self.open_dialog("Where should the sound come out?", [
             (o.name + ("  (now)" if o.chosen else ""), lambda o=o: pick(o)) for o in self.sound[0][:5]]
-            + ([(f"{self.saved_sound['name']}: look again", self.find_sound)]
-               if self.saved_sound and not sound.find(self.saved_sound, self.sound[0]) else [])
+            + ([(f"{missing['name']}: look again", self.find_sound)] if missing else [])
             + [("Cancel", lambda: None)])
 
+    def missing_sound(self):
+        """An output to look for: the saved one, or else HDMI if it could be there."""
+        saved, found = self.saved_sound, self.sound[0]
+        if saved and saved.get("name") and not sound.find(saved, found):
+            return saved
+        return {"name": "TV (HDMI)"} if self.hdmi_missing else None
+
     def find_sound(self):
-        """The saved output is missing. Usually the TV is off."""
-        saved = self.saved_sound
+        """Usually it's gone because the TV was off when the Pi looked."""
+        wanted = self.missing_sound() or {"name": "TV (HDMI)"}
 
         def work(progress):
-            progress(f"Looking for {saved['name']}...")
+            progress(f"Looking for {wanted['name']}...")
             sound.look_again()
             for _ in range(5):
-                if sound.restore(saved, True):
+                if sound.restore(wanted, True):
                     sound.chime()
-                    return sound.status(), True
+                    return sound.status(), ""
                 time.sleep(1)
-            return sound.status(), False
+            return sound.status(), sound.why_no_hdmi() if "HDMI" in wanted["name"] else f"{wanted['name']} isn't there."
 
         def done(result):
-            self.sound, worked = result
-            self.sound_lost = not worked
-            self.say(f"The sound comes out of {saved['name']} again." if worked else
-                     f"{saved['name']} isn't there. Is the TV on? It's still saved, and comes back by itself.",
-                     GOOD if worked else BAD)
+            found, problem = result
+            if problem:
+                self.sound = found
+                return self.say(problem, BAD)
+            self.hdmi_missing = False
+            self.save_sound(found)
+            self.say(f"Did you hear three notes from {wanted['name']}? It's saved.", GOOD)
         self.start_job(work, done, silent=True)
 
     def change_volume(self):
@@ -1060,6 +1071,7 @@ class App:
             self.bluetooth = bluetooth.status()
             if not self.job:        # or it could undo what was just chosen
                 self.sound = sound.status()
+                self.hdmi_missing = sound.hdmi_missing(self.sound[0])
         threading.Thread(target=look, daemon=True).start()
 
     def check_for_games(self):

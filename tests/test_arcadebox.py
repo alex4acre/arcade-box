@@ -1557,7 +1557,7 @@ def test_sound_in_settings(app, monkeypatch):
     again.dialog = None
     again_action()
     finish_job(again)
-    assert "still saved" in again.message[0] and len(repairs) == 4
+    assert "HDMI" in again.message[0] and saved()["name"] == "TV (HDMI)" and len(repairs) == 4
     here.append(outputs[1])
     wait(again, 11)
     assert done == ["tv-2"] and not again.sound_lost
@@ -1570,6 +1570,65 @@ def test_sound_in_settings(app, monkeypatch):
     again.wake_up()
     wait(again, 3)
     assert done == ["tv-2", "tv-2"], "but waking up goes back to what was saved"
+
+
+CARDS = """Card #0
+\tName: alsa_card.platform-bcm2835_audio
+\tProfiles:
+\t\toff: Off (sinks: 0, sources: 0, priority: 0, available: yes)
+\t\toutput:stereo-fallback: Stereo Output (sinks: 1, sources: 0, priority: 5100, available: yes)
+\tActive Profile: output:stereo-fallback
+
+Card #1
+\tName: alsa_card.platform-3f902000.hdmi
+\tProfiles:
+\t\toff: Off (sinks: 0, sources: 0, priority: 0, available: yes)
+\t\toutput:hdmi-stereo: Digital Stereo (HDMI) Output (sinks: 1, sources: 0, priority: 5900, available: yes)
+\t\toutput:hdmi-surround: Digital Surround (HDMI) Output (sinks: 1, sources: 0, priority: 800, available: no)
+\tActive Profile: %s
+"""
+
+
+def test_missing_hdmi_sound(app, monkeypatch, home):
+    """HDMI isn't in the list, and the headphones were saved. There's still a way back."""
+    jack, hdmi = sound.Output("jack", "Headphone jack", 40, False, True), sound.Output("tv", "TV (HDMI)", 80, False, False)
+    here, ran, active = [jack], [], ["off"]
+
+    def run(*args):
+        ran.append(args)
+        if args[1] == "set-card-profile":
+            here.append(hdmi)
+        return CARDS % active[0]
+    monkeypatch.setattr(sound, "_run", run)
+    monkeypatch.setattr(sound.shutil, "which", lambda name: name == "pactl")
+    monkeypatch.setattr(sound, "outputs", lambda: here)
+    monkeypatch.setattr(sound, "status", lambda: (list(here), ""))
+    monkeypatch.setattr(sound, "chime", lambda: None)
+    monkeypatch.setattr(sound, "choose", lambda output: [setattr(o, "chosen", o is output) for o in here])
+    monkeypatch.setattr(sound, "screen_connected", lambda: True)
+    monkeypatch.setattr(sound, "cards", lambda: "0 [Headphones]\n1 [vc4hdmi]")
+    app.saved_sound = {"id": "jack", "name": "Headphone jack", "volume": 40}
+    app.sound, app.hdmi_missing = (list(here), ""), sound.hdmi_missing(here)
+    app.choose_sound()
+    [look] = [act for label, act in app.dialog[1] if label == "TV (HDMI): look again"]
+    app.dialog = None
+    look()
+    finish_job(app)
+    assert ("pactl", "set-card-profile", "alsa_card.platform-3f902000.hdmi", "output:hdmi-stereo") in ran
+    assert hdmi.chosen and app.saved_sound["name"] == "TV (HDMI)" and not sound.hdmi_missing(here)
+    assert "vc4hdmi" in (home / "logs" / "sound.log").read_text()
+
+    # Switched on already, so it isn't that. Say what to do next.
+    active[0] = "output:hdmi-stereo"
+    here.remove(hdmi)
+    ran.clear()
+    monkeypatch.setattr(app_module, "time", SimpleNamespace(monotonic=time.monotonic, sleep=lambda s: None))
+    app.find_sound()
+    finish_job(app)
+    assert not [c for c in ran if c[1] == "set-card-profile"] and "Restart" in app.message[0]
+    assert app.saved_sound["name"] == "TV (HDMI)"
+    monkeypatch.setattr(sound, "screen_connected", lambda: False)
+    assert "TV on?" in sound.why_no_hdmi()
 
 
 # --- the Pi's own updates --------------------------------------------------
