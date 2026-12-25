@@ -1346,6 +1346,58 @@ def test_tv_setting(app, stick, monkeypatch):
     assert not app.asleep and len(woken) == 3
 
 
+def test_sleep_in_a_game(app, monkeypatch, tmp_path):
+    """It's frozen behind a black screen, and goes on when that ends."""
+    ticks = tmp_path / "ticks"
+    install({"game.json": GOOD, "main.py": f"""
+import time, pygame
+from arcade_input import Controls
+pygame.init()
+pygame.display.set_mode((64, 64))
+controls = Controls()
+for i in range(60):
+    controls.update(pygame.event.get())
+    open({str(ticks)!r}, "a").write("x")
+    time.sleep(0.05)
+"""})
+    app.reload_games()
+    woken, seen, real = [], [], app.sleep_in_game
+    monkeypatch.setattr(app, "wake_tv", lambda: woken.append(1))
+    app.sleep_after = 1 / 60
+
+    def sleep_in_game(running):
+        real(running)
+        if app.nap and not woken:
+            seen.append(ticks.stat().st_size)
+            if len(seen) == 15:
+                assert app.nap.poll() is None
+                app.nap.terminate()         # as if somebody pressed a button
+        elif woken:
+            app.sleep_on = False
+    monkeypatch.setattr(app, "sleep_in_game", sleep_in_game)
+    app.start_game(app.games[0])
+    assert len(set(seen[2:])) == 1, "nothing happens in the game meanwhile"
+    assert woken == [1] and ticks.stat().st_size == 60 and app.message[0] == "" and not app.nap
+
+
+def test_only_games_that_tell_fall_asleep(tmp_path, monkeypatch):
+    from arcadebox.play import Running
+    now, file = [100.0], tmp_path / "active"
+    monkeypatch.setattr("arcadebox.play.time", SimpleNamespace(monotonic=lambda: now[0]))
+    running = Running(None, file)
+    now[0] += 5000
+    assert running.idle() == 0
+    monkeypatch.setenv("ARCADE_ACTIVE_FILE", str(file))
+    controls = Controls()
+    assert running.idle() == 0
+    now[0] += 50
+    controls.update([])
+    assert running.idle() == 50
+    controls._active_at -= 10
+    controls.update([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_z)])
+    assert running.idle() == 0
+
+
 def test_hold_menu_to_sleep(app, stick, monkeypatch):
     now, gone = [1000.0], []
     monkeypatch.setattr(app_module, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: None))

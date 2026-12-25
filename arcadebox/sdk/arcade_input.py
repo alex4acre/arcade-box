@@ -24,6 +24,7 @@ Arcade Box makes this file available to every game it starts.
 """
 import json
 import os
+import time
 
 # SDL can join a left and a right Joy-Con into one big controller. Here each is
 # its own. This has to be set before pygame looks for controllers.
@@ -190,7 +191,21 @@ class Controls(Buttons):
         self.players = [Buttons() for _ in range(PLAYERS)]
         self._kinds = [None] * PLAYERS      # the kind of controller each player had last
         self._first = True
+        self._active_file = os.environ.get("ARCADE_ACTIVE_FILE")
+        self._active_at = None
+        self._tell_active()
         self.reload()
+
+    def _tell_active(self):
+        """Let Arcade Box know someone is playing, so it doesn't go to sleep."""
+        now = time.monotonic()
+        if self._active_file and (self._active_at is None or now - self._active_at > 3):
+            self._active_at = now
+            try:
+                with open(self._active_file, "w") as f:
+                    f.write(str(now))
+            except OSError:
+                pass
 
     def reload(self):
         """Look again for controllers and their saved setup."""
@@ -257,6 +272,8 @@ class Controls(Buttons):
                 held |= (keys_1, keys_2)[i]
             player._set(held, (tapped, tapped_2)[i] if i < 2 else set(), self._first)
         self._first = False
+        if self._held or tapped or tapped_2:
+            self._tell_active()
 
     def _stick_held(self, stick):
         held = {a for a, source in self.mapping_for(stick).items() if input_active(stick, source)}

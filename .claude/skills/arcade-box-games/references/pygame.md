@@ -68,6 +68,9 @@ keeps it fast. Don't draw at 1920 x 1080.
   forgets it can't be left.
 - Don't read `pygame.joystick` or the keyboard yourself. `Controls` knows how each
   Joy-Con is held and set up.
+- When nobody presses a button for a while, Arcade Box freezes the game, maybe for hours, and
+  then lets it go on. So count time by adding up `min(clock.tick(60), 100)`, not with
+  `pygame.time.get_ticks()` or `time.time()`, or timers will have run out.
 - A game that wants a way out offers "Exit" in its own menu. Holding MENU always works.
 
 ## What the Pi has

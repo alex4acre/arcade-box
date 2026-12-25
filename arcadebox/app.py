@@ -1,13 +1,15 @@
 """The Arcade Box screens. Drawn at 640x360 and scaled up to fit the TV."""
 import os
 import queue
+import subprocess
+import sys
 import threading
 import time
 
 import pygame
 
 from . import bigfoot, bluetooth, github, icons, library, music, shelves, sound, system, tv
-from .paths import controls_file, data_dir, read_json, write_json
+from .paths import APP_DIR, controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
 from .sdk.arcade_input import ACTIONS, EXTRAS, Controls, built_in, load_mappings
@@ -134,6 +136,7 @@ class App:
         self.music = level if level in music.LEVELS else "Quiet"
         self.asleep = None      # since when
         self.menu_since = None  # MENU is down on the games screen
+        self.nap = None         # the black screen in front of a game
         self.disconnect = False # controllers, once their buttons are up
         self.sleep_update = None
         self.sleep_update_at = 0
@@ -905,9 +908,10 @@ class App:
         self.say("")
         menu_drawn = False
 
-        def playing(seconds):
+        def playing(seconds, running):
             """The window stays open behind the game, so the desktop doesn't show when that ends."""
             nonlocal menu_drawn
+            self.sleep_in_game(running)
             self.keep_sound(playing=True)
             if pygame.display.get_init():
                 pygame.event.get()          # or the desktop thinks Arcade Box hangs
@@ -921,6 +925,10 @@ class App:
         try:
             error = play(game.id, game.folder, game.manifest, starting, playing)
         finally:
+            if self.nap:
+                self.nap.kill()
+                self.nap.wait()
+                self.nap = None
             if not pygame.display.get_init():
                 self.open_screen()
             else:       # controllers may have come or gone, and buttons may still be down
@@ -930,6 +938,23 @@ class App:
         if error:
             self.say(f"{game.manifest.name} stopped: {error}", BAD)
         self.draw()
+
+    def sleep_in_game(self, running):
+        """After a while without buttons, freeze the game behind a black screen. It goes on where it was."""
+        if self.nap:
+            if self.nap.poll() is not None:
+                self.nap = None
+                running.thaw()
+                self.wake_tv()
+                self.expect_sound()
+        elif self.sleep_on and pygame.display.get_init() and running.idle() >= self.sleep_after * 60:
+            try:
+                self.nap = subprocess.Popen([sys.executable, "-m", "arcadebox.blackout"], cwd=APP_DIR, env={
+                    **os.environ, "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS": "1"})
+            except OSError:
+                return
+            running.freeze()
+            threading.Thread(target=bluetooth.disconnect_controllers, daemon=True).start()
 
     def open_dialog(self, title, options):
         self.dialog, self.dialog_row = (title, options), 0

@@ -48,7 +48,9 @@ sleeping controller by itself. **System > Controllers > Remove a controller** un
 **System > Sleep and start** turns the screen black after a while without a
 button, and lets Bluetooth controllers sleep too. Any button on a controller or
 the keyboard wakes it, though a Bluetooth controller needs a few seconds. The Pi
-and the TV stay on. It doesn't fall asleep during a game. With **Wake the TV too**,
+and the TV stay on. During a game it does the
+same: the game freezes, and goes on where it was. MakeCode games then show their pause
+menu. Pygame games only sleep if they use `Controls`. With **Wake the TV too**,
 waking it also turns the TV on and to the Pi's input. So does the first button
 after the Pi starts. This needs HDMI-CEC, which is often off in the TV's own
 settings, and called Anynet+, SimpLink or Bravia Sync on some. **Wake the TV too >

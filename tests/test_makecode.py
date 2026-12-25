@@ -589,6 +589,30 @@ m.run(sys.argv[1], ["main.py"])
 """
 
 
+def test_frozen_time_does_not_count(install, home):
+    """Arcade Box freezes a game while everybody is away."""
+    game = install("""
+        game.onUpdate(() => { settings.writeNumber("time", game.runtime()) })
+        controller.A.onEvent(ControllerButtonEvent.Pressed, () => { settings.writeNumber("a", 1) })
+    """)
+    (game.folder / "main.py").write_text(PAUSED.replace("sys.argv[1]", "'_pygame'").replace("> 400", "> 200") % {
+        n: "a" for n in range(150, 156, 2)})
+    game.manifest.type, game.manifest.main = "pygame", "main.py"
+    froze = []
+
+    def playing(seconds, running):
+        if not froze and seconds > 1:
+            running.freeze()
+            froze.append(seconds)
+        elif len(froze) == 1 and seconds > froze[0] + 4:
+            running.thaw()
+            froze.append(seconds)
+    assert play(game.id, game.folder, game.manifest, playing=playing) == "" and len(froze) == 2
+    saved = json.loads((home / "saves" / game.id / "settings.json").read_text())
+    assert 1000 < saved["time"] < 5000
+    assert froze[1] - froze[0] > 4
+
+
 def test_a_game_with_its_own_menu_can_still_be_left(install, home):
     """Brick Bro's own menu had no way out."""
     code = """

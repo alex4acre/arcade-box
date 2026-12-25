@@ -16,6 +16,7 @@ import math
 import os
 import random
 import re
+import signal
 import struct
 import sys
 import threading
@@ -751,6 +752,18 @@ class _Task:
 
 
 _paused = 0     # seconds spent in the pause menu, so games don't notice them
+
+
+_alive = 0      # when the main loop last ran
+_woken = False  # Arcade Box froze the game while everybody was away
+
+
+def _wake_up(*_):
+    """Those hours didn't happen, as far as the game is concerned."""
+    global _paused, _woken
+    if not _pausing:        # the pause menu already leaves its time out
+        _paused += max(0, time.monotonic() - _alive)
+        _woken = True
 
 
 def _clock():
@@ -2931,7 +2944,7 @@ def _pause_menu(display, controls, own_menu=False):
 
 def _play(folder, files, display, controls):
     """One go at the game, until it restarts or the player leaves."""
-    global rt, screen
+    global rt, screen, _alive, _woken
     rt = _Runtime()
     _Palette.shown = None
     rt.dialog_closed = False
@@ -2959,6 +2972,7 @@ def _play(folder, files, display, controls):
 
     next_frame = _clock()
     while not controls.quit:
+        _alive = time.monotonic()
         now = _clock()
         if now < next_frame:
             _run_tasks()
@@ -2970,7 +2984,8 @@ def _play(folder, files, display, controls):
         controls.update(pygame.event.get())
         # A game can use the menu button itself, but there's always this menu first, with the way out.
         own_menu = [p for p in _controllers if any(p.menu.handlers.values())]
-        if controls.pressed("menu"):
+        if controls.pressed("menu") or _woken:
+            _woken = False      # after sleeping it's paused, so nobody has to be quick
             if _pause_menu(display, controls, bool(own_menu)):
                 for down in (True, False):
                     for player in own_menu:
@@ -3008,7 +3023,7 @@ def _play(folder, files, display, controls):
 
 
 # names in this file that games shouldn't see
-PRIVATE = set("""game_shown makecode_animation makecode_effects base64 functools json math os random re struct sys threading time types Path pygame makecode_font Controls numpy W H FRAME
+PRIVATE = set("""game_shown makecode_animation makecode_effects base64 functools json math os random re signal struct sys threading time types Path pygame makecode_font Controls numpy W H FRAME
 RATE DEFAULT_PALETTE Font PRIVATE run rt screen annotations parseColor""".split())
 
 
@@ -3032,6 +3047,8 @@ def run(folder, files, title="", palette=None):
     pygame.display.set_caption(title)
     pygame.mouse.set_visible(False)
     controls = Controls()
+    if hasattr(signal, "SIGCONT"):
+        signal.signal(signal.SIGCONT, _wake_up)
     _MusicLevel.load()
     try:
         while not controls.quit:
