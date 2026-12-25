@@ -41,7 +41,10 @@ sleeping controller by itself. **System > Controllers > Remove a controller** un
 **System > Sleep and start** turns the screen black after a while without a
 button, and lets Bluetooth controllers sleep too. Any button on a controller or
 the keyboard wakes it, though a Bluetooth controller needs a few seconds. The Pi
-and the TV stay on. It doesn't fall asleep during a game.
+and the TV stay on. It doesn't fall asleep during a game. With **Wake the TV too**,
+waking it also turns the TV on and to the Pi's input. So does the first button
+after the Pi starts. This needs HDMI-CEC, which is often off in the TV's own
+settings, and called Anynet+, SimpLink or Bravia Sync on some.
 
 Joy-Cons work straight away, held sideways with SL and SR on top. A and B are
 the right and bottom buttons, X and Y the top and left ones, and the menu button

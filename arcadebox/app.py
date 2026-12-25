@@ -6,7 +6,7 @@ import time
 
 import pygame
 
-from . import bigfoot, bluetooth, github, icons, library, music, shelves, sound, system
+from . import bigfoot, bluetooth, github, icons, library, music, shelves, sound, system, tv
 from .paths import controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
@@ -102,6 +102,10 @@ class App:
         saved = settings.get("sound")
         self.saved_sound = saved if isinstance(saved, dict) else None
         self.sleep_on = settings.get("sleep") is not False
+        self.tv_on = settings.get("wake_tv") is not False
+        self.tv_problem = ""    # from the last time
+        self.tv_waking = None
+        self.someone_here = False   # has a button been pressed since the start?
         after = settings.get("sleep_after")
         self.sleep_after = after if after in SLEEP_TIMES else 15
         level = settings.get("music")
@@ -176,7 +180,7 @@ class App:
     def save_settings(self):
         write_json(self.settings_file(), {"github_user": self.user, "sources": self.others, "sound": self.saved_sound,
                                           "sleep": self.sleep_on, "sleep_after": self.sleep_after,
-                                          "music": self.music})
+                                          "music": self.music, "wake_tv": self.tv_on})
 
     def save_sound(self, result):
         """Remember it here, because the Pi can forget after a restart or when the TV was off."""
@@ -415,6 +419,7 @@ class App:
                 ("Go to sleep after", f"{self.sleep_after} minutes", self.change_sleep) if self.sleep_on else
                 ("Go to sleep after", "Off", lambda: self.say("Turn on Sleep mode first."), DIM),
                 ("Sleep now", "", self.fall_asleep),
+                self.tv_row(),
                 ("Start when the Pi turns on", "On" if system.autostart_on() else "Off", self.toggle_autostart)]),
         }
 
@@ -450,6 +455,7 @@ class App:
     def doze(self, events):
         if any(e.type in WAKING for e in events) or any(self.controls.pressed(b) for b in ACTIONS + EXTRAS):
             self.asleep = None
+            self.wake_tv()
             self.controls.wait_for_release()    # this button was only for waking up
             return
         self.screen.fill((0, 0, 0))
@@ -466,8 +472,37 @@ class App:
                 or any(self.controls.held(b) for b in ACTIONS + EXTRAS):
             self.active_at = now
         self.frame_at = now
+        # Not at the start itself: the Pi may restart at night, for an update or after a power cut.
+        if not self.someone_here and (any(e.type in (pygame.KEYDOWN, pygame.JOYBUTTONDOWN) for e in events)
+                                      or any(self.controls.held(b) for b in ACTIONS + EXTRAS)):
+            self.someone_here = True
+            self.wake_tv()
         if self.sleep_on and now - self.active_at >= self.sleep_after * 60:
             self.fall_asleep()
+
+    def wake_tv(self):
+        """Turn the TV on and to the Pi, if it was off or on something else."""
+        def work():
+            self.tv_problem = tv.wake()
+        if self.tv_on and tv.devices() and not (self.tv_waking and self.tv_waking.is_alive()):
+            self.tv_waking = threading.Thread(target=work, daemon=True)
+            self.tv_waking.start()
+
+    def toggle_tv(self):
+        self.tv_on, self.tv_problem = not self.tv_on, ""
+        self.save_settings()
+        self.say("Waking the Pi also turns the TV on, if HDMI-CEC is on in the TV's settings. To try it, choose "
+                 "Sleep now, turn the TV off and press a button." if self.tv_on else "The TV is left alone.", GOOD)
+
+    def tv_row(self):
+        if not tv.devices():
+            return ("Wake the TV too", "Not available", lambda: self.say(tv.wake()), DIM)
+        if self.tv_on and self.tv_problem:      # A says why, and then turns it off
+            def explain():
+                self.open_dialog("The TV didn't wake up", [("Keep trying", lambda: None), ("Turn this off", self.toggle_tv)])
+                self.say(self.tv_problem, BAD)
+            return ("Wake the TV too", "Didn't work", explain)
+        return ("Wake the TV too", "On" if self.tv_on else "Off", self.toggle_tv)
 
     def choose_power(self):
         def go(restart):

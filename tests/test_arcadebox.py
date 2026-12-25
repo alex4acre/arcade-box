@@ -1,6 +1,8 @@
 import base64
+import errno
 import io
 import json
+import struct
 import subprocess
 import threading
 import time
@@ -13,7 +15,7 @@ import pygame
 import pytest
 
 from arcadebox import app as app_module
-from arcadebox import bluetooth, github, library, sound, system
+from arcadebox import bluetooth, github, library, sound, system, tv
 from arcadebox.app import App
 from arcadebox.paths import controls_file
 from arcadebox.platforms import PLATFORMS
@@ -338,6 +340,7 @@ def app(monkeypatch, stick):
     monkeypatch.setattr(bluetooth, "status", lambda: ("", 1))
     monkeypatch.setattr(bluetooth, "let_controllers_back", lambda: True)
     monkeypatch.setattr(bluetooth, "disconnect_controllers", lambda: None)
+    monkeypatch.setattr(tv, "devices", lambda: [])
     monkeypatch.setattr(sound, "status", lambda: ([], "No sound here"))
     FakeGitHub(monkeypatch)
     controls_file().parent.mkdir(exist_ok=True)
@@ -1075,6 +1078,89 @@ def test_sleep(app, stick, monkeypatch):
     while len(gone) < 2 and time.monotonic() < deadline:
         time.sleep(0.01)
     assert len(gone) == 2
+
+
+class FakeTV:
+    """What Linux's CEC driver does, and a TV that says where the Pi is plugged in."""
+    def __init__(self, monkeypatch, tmp_path, port=0x2000, hears=True):
+        self.port, self.hears, self.name, self.sent = port, hears, None, []
+        (tmp_path / "cec0").touch()
+        monkeypatch.setattr(tv, "devices", lambda: [str(tmp_path / "cec0")])
+        monkeypatch.setattr(tv.time, "sleep", self.sleep)
+        monkeypatch.setattr(tv.fcntl, "ioctl", self.ioctl)
+
+    def sleep(self, seconds):
+        if seconds and self.hears and self.sent:
+            self.port = 0x2000
+
+    def ioctl(self, fd, request, data, change):
+        if request == tv.G_PHYS_ADDR:
+            data[:] = struct.pack("=H", self.port)
+        elif request in (tv.G_LOG_ADDRS, tv.S_LOG_ADDRS):
+            if request == tv.S_LOG_ADDRS:
+                assert data[7] == 1 and data[12 + 4:31].startswith(b"Arcade Box") and data[31] == 4 and data[35] == 3
+                self.name = 4
+            if self.name:
+                data[0], data[4:6], data[7] = self.name, struct.pack("=H", 1 << self.name), 1
+        elif request == tv.TRANSMIT:
+            message = bytes(data[32:32 + data[16]])
+            if self.port == tv.NOWHERE and message[0] != 0xF0:
+                raise OSError(errno.ENONET, "x")
+            self.sent.append(message.hex())
+            data[50] = 1 if self.hears else 4
+
+
+def test_wake_the_tv(monkeypatch, tmp_path):
+    fake = FakeTV(monkeypatch, tmp_path)
+    assert tv.wake() == "" and fake.sent == ["4004"] + ["4f822000"] * 3
+    fake = FakeTV(monkeypatch, tmp_path, port=tv.NOWHERE)
+    assert tv.wake() == "" and fake.sent == ["f004"] + ["4f822000"] * 2, "it says where the Pi is once it's on"
+    fake = FakeTV(monkeypatch, tmp_path, hears=False)
+    assert "CEC" in tv.wake() and fake.sent.count("4004") == 3
+
+    def refuse(*args):
+        raise PermissionError(errno.EACCES, "no")
+    monkeypatch.setattr(tv.os, "open", refuse)
+    assert "doesn't let" in tv.wake()
+    monkeypatch.setattr(tv, "devices", lambda: [])
+    assert "can't" in tv.wake()
+
+
+def test_tv_setting(app, stick, monkeypatch):
+    woken, answer = [], [""]
+
+    def row():
+        return next(r for r in all_rows(app) if r[0] == "Wake the TV too")
+
+    def settle():
+        app.tv_waking.join(5)
+    assert row()[1] == "Not available"
+    monkeypatch.setattr(tv, "devices", lambda: ["/dev/cec0"])
+    monkeypatch.setattr(tv, "wake", lambda: woken.append(1) or answer[0])
+    for _ in range(5):
+        app.frame()
+    assert not woken, "not until someone is there"
+    press(app, stick, 11)
+    settle()
+    press(app, stick, 11)
+    assert len(woken) == 1
+    answer[0] = "No CEC"
+    app.fall_asleep()
+    app.frame()
+    app.frame()
+    press(app, stick, 11)
+    settle()
+    assert len(woken) == 2 and row()[1] == "Didn't work"
+    open_row(app, stick, "Wake the TV too")
+    assert app.message[0] == "No CEC"
+    press(app, stick, 11)
+    press(app, stick, 0)
+    assert not app.tv_on and row()[1] == "Off" and not App(windowed=True).tv_on
+    app.fall_asleep()
+    app.frame()
+    app.frame()
+    press(app, stick, 11)
+    assert not app.asleep and len(woken) == 2
 
 
 def test_only_connected_controllers_are_disconnected(monkeypatch):
