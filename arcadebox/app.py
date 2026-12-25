@@ -22,6 +22,7 @@ ROWS, ROW_H, LIST_TOP = 7, 34, 62
 LETTERS = ["abcdefghij", "klmnopqrst", "uvwxyz-", "0123456789"]
 SLEEP_TIMES = (5, 10, 15, 30, 60)   # minutes
 WAKING = (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.JOYBUTTONDOWN, pygame.JOYDEVICEADDED)
+TV_TEST_WAIT = 20       # seconds
 MAX_SOURCES = 6         # other people, as many as fit in the menu
 # For passwords, one page at a time
 PAGES = [["abcdefghij", "klmnopqrst", "uvwxyz-_.@", "0123456789"],
@@ -552,18 +553,35 @@ class App:
     def toggle_tv(self):
         self.tv_on, self.tv_problem = not self.tv_on, ""
         self.save_settings()
-        self.say("Waking the Pi also turns the TV on, if HDMI-CEC is on in the TV's settings. To try it, choose "
-                 "Sleep now, turn the TV off and press a button." if self.tv_on else "The TV is left alone.", GOOD)
+        self.say("Waking the Pi also turns the TV on, if HDMI-CEC is on in the TV's settings. "
+                 "Press A here again to test it." if self.tv_on else "The TV is left alone.", GOOD)
 
     def tv_row(self):
         if not tv.devices():
             return ("Wake the TV too", "Not available", lambda: self.say(tv.wake()), DIM)
-        if self.tv_on and self.tv_problem:      # A says why, and then turns it off
-            def explain():
-                self.open_dialog("The TV didn't wake up", [("Keep trying", lambda: None), ("Turn this off", self.toggle_tv)])
+        if not self.tv_on:
+            return ("Wake the TV too", "Off", self.toggle_tv)
+
+        def choose():
+            self.open_dialog("Wake the TV too", [
+                ("Test it", self.test_tv), ("Turn this off", self.toggle_tv), ("Cancel", lambda: None)])
+            if self.tv_problem:
                 self.say(self.tv_problem, BAD)
-            return ("Wake the TV too", "Didn't work", explain)
-        return ("Wake the TV too", "On" if self.tv_on else "Off", self.toggle_tv)
+        return ("Wake the TV too", "Didn't work" if self.tv_problem else "On", choose)
+
+    def test_tv(self):
+        def work(progress):
+            for left in range(TV_TEST_WAIT, 0, -1):
+                progress(f"Turn the TV off with its remote now. The Pi turns it on in {left}...")
+                time.sleep(1)
+            progress("Waking the TV...")
+            return tv.wake()
+
+        def done(problem):
+            self.tv_problem = problem
+            self.say(problem or "The TV got the message. If it still didn't turn on, look for a setting on the TV "
+                     "that lets devices turn it on.", BAD if problem else GOOD)
+        self.start_job(work, done)
 
     def choose_power(self):
         def go(restart):

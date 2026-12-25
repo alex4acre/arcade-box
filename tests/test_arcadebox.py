@@ -1232,8 +1232,9 @@ def test_sleep(app, stick, monkeypatch):
 
 class FakeTV:
     """What Linux's CEC driver does, and a TV that says where the Pi is plugged in."""
-    def __init__(self, monkeypatch, tmp_path, port=0x2000, hears=True):
+    def __init__(self, monkeypatch, tmp_path, port=0x2000, hears=True, wakes_on=None):
         self.port, self.hears, self.name, self.sent = port, hears, None, []
+        self.wakes_on, self.power = wakes_on, None if wakes_on is None else 1    # None: it doesn't say
         (tmp_path / "cec0").touch()
         monkeypatch.setattr(tv, "devices", lambda: [str(tmp_path / "cec0")])
         monkeypatch.setattr(tv.time, "sleep", self.sleep)
@@ -1256,17 +1257,33 @@ class FakeTV:
             message = bytes(data[32:32 + data[16]])
             if self.port == tv.NOWHERE and message[0] != 0xF0:
                 raise OSError(errno.ENONET, "x")
+            if message[1] == 0x8F:
+                assert data[48] == 0x90 and message[0] != 0xF0
+                if self.power is not None:
+                    data[16], data[32:35], data[49] = 3, bytes([4, 0x90, self.power]), 1
+                return
             self.sent.append(message.hex())
+            if message[1:].hex() == self.wakes_on:
+                self.power = 0
             data[50] = 1 if self.hears else 4
 
 
-def test_wake_the_tv(monkeypatch, tmp_path):
+def test_wake_the_tv(monkeypatch, tmp_path, home):
     fake = FakeTV(monkeypatch, tmp_path)
-    assert tv.wake() == "" and fake.sent == ["4004"] + ["4f822000"] * 3
+    assert tv.wake() == "" and fake.sent[:2] == ["4004", "4f822000"] and fake.sent[-1] == "4f822000"
+    assert "446d" not in "".join(fake.sent), "only if it says it's off"
     fake = FakeTV(monkeypatch, tmp_path, port=tv.NOWHERE)
-    assert tv.wake() == "" and fake.sent == ["f004"] + ["4f822000"] * 2, "it says where the Pi is once it's on"
+    assert tv.wake() == "" and fake.sent[0] == "f004" and fake.sent[-1] == "4f822000", "it says where the Pi is once it's on"
     fake = FakeTV(monkeypatch, tmp_path, hears=False)
-    assert "CEC" in tv.wake() and fake.sent.count("4004") == 3
+    assert "CEC" in tv.wake() and fake.sent.count("4004") == 4
+    # Each TV has its own way
+    for way, tries in (("04", 1), ("0d", 2), ("446d", 3)):
+        fake = FakeTV(monkeypatch, tmp_path, wakes_on=way)
+        assert tv.wake() == "" and fake.power == 0 and fake.sent.count("4004") == tries
+        assert fake.sent[-1] == "4f822000"
+    fake = FakeTV(monkeypatch, tmp_path, wakes_on="never")
+    assert "stayed off" in tv.wake()
+    assert "TV is off" in (home / "logs" / "tv.log").read_text()
 
     def refuse(*args):
         raise PermissionError(errno.EACCES, "no")
@@ -1303,6 +1320,12 @@ def test_tv_setting(app, stick, monkeypatch):
     assert len(woken) == 2 and row()[1] == "Didn't work"
     open_row(app, stick, "Wake the TV too")
     assert app.message[0] == "No CEC"
+    monkeypatch.setattr(app_module, "TV_TEST_WAIT", 1)
+    answer[0] = ""
+    press(app, stick, 0)        # test it
+    finish_job(app)
+    assert len(woken) == 3 and row()[1] == "On" and "got the message" in app.message[0]
+    open_row(app, stick, "Wake the TV too")
     press(app, stick, 11)
     press(app, stick, 0)
     assert not app.tv_on and row()[1] == "Off" and not App(windowed=True).tv_on
@@ -1310,7 +1333,7 @@ def test_tv_setting(app, stick, monkeypatch):
     app.frame()
     app.frame()
     press(app, stick, 11)
-    assert not app.asleep and len(woken) == 2
+    assert not app.asleep and len(woken) == 3
 
 
 def test_only_connected_controllers_are_disconnected(monkeypatch):
