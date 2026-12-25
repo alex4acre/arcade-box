@@ -24,6 +24,7 @@ SLEEP_TIMES = (5, 10, 15, 30, 60)   # minutes
 WAKING = (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.JOYBUTTONDOWN, pygame.JOYDEVICEADDED)
 TV_TEST_WAIT = 20       # seconds
 SOUND_REPAIRS = (20, 60, 240)      # seconds without the saved output, before trying to bring it back
+HOLD_TO_SLEEP = 3       # seconds with MENU down
 MAX_SOURCES = 6         # other people, as many as fit in the menu
 # For passwords, one page at a time
 PAGES = [["abcdefghij", "klmnopqrst", "uvwxyz-_.@", "0123456789"],
@@ -131,6 +132,8 @@ class App:
         level = settings.get("music")
         self.music = level if level in music.LEVELS else "Quiet"
         self.asleep = None      # since when
+        self.menu_since = None  # MENU is down on the games screen
+        self.disconnect = False # controllers, once their buttons are up
         self.sleep_update = None
         self.sleep_update_at = 0
         self.settled_at = 0     # until then, controllers showing up doesn't mean someone's there
@@ -350,7 +353,7 @@ class App:
         if self.in_system:
             return "Up/Down: choose   A: OK   " + ("B: back   " if self.category else "") + "MENU: games"
         updown = "Up/Down: whose games   " if len(self.shelves) > 1 else ""
-        return f"Left/Right: game   {updown}A: choose   B: look for new games   MENU: system"
+        return f"Left/Right: game   {updown}A: choose   B: find new games   MENU: system, hold: sleep"
 
     def draw_list(self, rows, width):
         """rows: [(label, note, note color, label color)]. Scrolls to keep the choice in view."""
@@ -506,14 +509,18 @@ class App:
         self.sleep_update_at = self.asleep + UPDATE_ASLEEP_AFTER
         self.say("")
         self.controls.wait_for_release()
-        # Otherwise their batteries run down. A button connects them again.
-        threading.Thread(target=bluetooth.disconnect_controllers, daemon=True).start()
+        self.disconnect = True
 
     def doze(self, events):
         settling = time.monotonic() < self.settled_at
         if any(e.type in WAKING and not (settling and e.type == pygame.JOYDEVICEADDED) for e in events) \
                 or any(self.controls.pressed(b) for b in ACTIONS + EXTRAS):
             return self.wake_up()
+        holding = any(self.controls.held(b) for b in ACTIONS + EXTRAS)
+        if self.disconnect and (not holding or time.monotonic() - self.asleep > 20):
+            # Otherwise their batteries run down. A button connects them again, so not while one is still down.
+            self.disconnect = False
+            threading.Thread(target=bluetooth.disconnect_controllers, daemon=True).start()
         self.screen.fill((0, 0, 0))
         if time.monotonic() - self.asleep < 6:
             self.text("Sleeping. Press a button to wake up.", W // 2, H // 2 - 10, 22, DIM, center=True)
@@ -1278,7 +1285,11 @@ class App:
                 options[self.dialog_row][1]()
             return
         if self.controls.pressed("menu"):
-            return self.switch_screen()
+            if self.in_system:
+                return self.switch_screen()
+            self.menu_since = time.monotonic()
+        if self.menu_since is not None:
+            return self.hold_menu()
         if self.in_system:
             rows = self.system_rows()
             self.row = max(0, min(self.row + y, len(rows) - 1))
@@ -1290,6 +1301,18 @@ class App:
                 self.switch_screen()
         else:
             self.handle_shelf(x, y, a, b)
+
+    def hold_menu(self):
+        """On the games screen: a short press opens System, and holding it goes to sleep."""
+        held = time.monotonic() - self.menu_since
+        if not self.controls.held("menu"):
+            self.menu_since = None
+            self.switch_screen()
+        elif held >= HOLD_TO_SLEEP:
+            self.menu_since = None
+            self.fall_asleep()
+        elif held > 0.6:
+            self.say(f"Keep holding to sleep... {int(HOLD_TO_SLEEP - held) + 1}")
 
     def switch_screen(self):
         """Between the games and System."""

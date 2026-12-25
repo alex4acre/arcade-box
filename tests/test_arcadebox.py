@@ -1346,6 +1346,42 @@ def test_tv_setting(app, stick, monkeypatch):
     assert not app.asleep and len(woken) == 3
 
 
+def test_hold_menu_to_sleep(app, stick, monkeypatch):
+    now, gone = [1000.0], []
+    monkeypatch.setattr(app_module, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: None))
+    monkeypatch.setattr(bluetooth, "disconnect_controllers", lambda: gone.append(1))
+
+    def hold(seconds):
+        stick.buttons[2] = 1
+        for _ in range(int(seconds * 10) + 1):
+            app.frame()
+            now[0] += 0.1
+    app.frame()
+    hold(2)
+    assert "Keep holding" in app.message[0] and not app.in_system
+    stick.buttons[2] = 0
+    app.frame()
+    assert app.in_system and not app.asleep and not app.message[0], "let go in time"
+    hold(5)
+    assert not app.asleep and not app.in_system, "in System it only goes back"
+    stick.buttons[2] = 0
+    app.frame()
+    hold(5)
+    assert app.asleep and not gone, "a controller that's still held could come right back"
+    stick.buttons[2] = 0
+    app.frame()
+    app.frame()
+    deadline = time.monotonic() + 5
+    while not gone and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert app.asleep and gone == [1]
+    press(app, stick, 2)
+    assert not app.asleep and not app.in_system
+    font = app.fonts[18]
+    app.shelves = [None, None]
+    assert font.size(app.hints())[0] <= 600
+
+
 def test_only_connected_controllers_are_disconnected(monkeypatch):
     fake = FakeBluetooth(monkeypatch, Paired=True)
     bluetooth.disconnect_controllers()
