@@ -83,7 +83,7 @@ it's in the middle of an update. The same menu can restart it.
 | A: choose, main action | Z, Space or Enter | A |
 | B: back, second action | X or Backspace | B |
 | MENU: System, on the games screen | Tab | - or +, or your MENU button |
-| Pause menu, with **Music** and **Exit game** (MakeCode games) | Tab | Press MENU |
+| Pause menu, with **Music**, **Exit game** and the game's own menu if it has one (MakeCode games) | Tab | Press MENU |
 | Leave any game | Esc (in games that use `Controls`) | Hold MENU for 2 seconds |
 
 ### Two players

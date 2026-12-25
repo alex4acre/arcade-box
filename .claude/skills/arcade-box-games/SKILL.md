@@ -76,7 +76,10 @@ and one menu button (- or +). Rules that follow from that:
   Y, L and R, so use those only as shortcuts, and check that they exist.
 - A is yes or the main action. B is back or the second action.
 - MENU belongs to Arcade Box: a press opens its pause menu in MakeCode games, and
-  holding it leaves any game. Don't need it for anything.
+  holding it leaves any game. Don't need it for anything. That pause menu already has
+  Resume, Restart, Music and Exit game. If the game sets `controller.menu.onEvent` for a
+  pause menu of its own (restart level, choose level), players reach it through **Game
+  menu** in Arcade Box's, one press further away. Offer it with B as well, if B is free.
 - No typing, mouse or touch. For names, let players pick letters with the stick.
 - Say on the screen what the buttons do, with the letters on the buttons.
 - Two players each get their own Joy-Con. The second may drop out or join late.

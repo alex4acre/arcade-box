@@ -589,6 +589,28 @@ m.run(sys.argv[1], ["main.py"])
 """
 
 
+def test_a_game_with_its_own_menu_can_still_be_left(install, home):
+    """Brick Bro's own menu had no way out."""
+    code = """
+        settings.writeNumber("runs", settings.exists("runs") ? settings.readNumber("runs") + 1 : 1)
+        let opened = 0
+        controller.menu.onEvent(ControllerButtonEvent.Pressed, () => { opened++; settings.writeNumber("opened", opened) })
+        game.onUpdate(() => { settings.writeNumber("time", game.runtime()) })
+    """
+    for name, then, opened, early in (
+            ("game's own", {80: "down", 90: "a"}, "1", False),
+            ("resume", {80: "a"}, None, False),
+            ("exit", {80: "up", 90: "a"}, None, True)):
+        game = install(code)
+        for old in (home / "saves" / game.id).glob("*"):
+            old.unlink()
+        (game.folder / "main.py").write_text(PAUSED.replace("sys.argv[1]", "'_pygame'") % {20: "menu", **then})
+        game.manifest.type, game.manifest.main = "pygame", "main.py"
+        saved, error = run(game, home)
+        assert not error and (str(saved["opened"]) if "opened" in saved else None) == opened, name
+        assert (float(saved["time"]) < 1500) == early, name
+
+
 @pytest.mark.parametrize("then, runs, stops_at", [
     ({}, 1, None),                                              # still paused
     ({80: "b"}, 1, None),                                       # resume

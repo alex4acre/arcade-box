@@ -2877,15 +2877,18 @@ def _show(display):
 _pausing = False
 
 
-def _pause_menu(display, controls):
-    """Freeze the game and ask what to do. Leaving sets controls.quit."""
+def _pause_menu(display, controls, own_menu=False):
+    """Freeze the game and ask what to do. Leaving sets controls.quit.
+
+    own_menu: the game does something with the menu button too. True if that was chosen.
+    """
     global _paused, _pausing
     _pausing = True
     opened = time.monotonic()
     if pygame.mixer.get_init():
         pygame.mixer.pause()
     # Music is only there in games that have songs.
-    options = ("RESUME", "RESTART", *(["MUSIC"] if _songs else []), "EXIT GAME")
+    options = ("RESUME", *(["GAME MENU"] if own_menu else []), "RESTART", *(["MUSIC"] if _songs else []), "EXIT GAME")
     height = 27 + 15 * len(options)
     top = (H - height) // 2
     behind, row, choice = screen.surface.copy(), 0, None
@@ -2923,6 +2926,7 @@ def _pause_menu(display, controls):
         controls.quit = True
     elif choice == "RESTART":
         raise _Reset()
+    return choice == "GAME MENU"
 
 
 def _play(folder, files, display, controls):
@@ -2964,9 +2968,13 @@ def _play(folder, files, display, controls):
         next_frame = max(next_frame + FRAME, now)
 
         controls.update(pygame.event.get())
-        # As in MakeCode, a game can use the menu button for itself instead.
-        if controls.pressed("menu") and not any(any(p.menu.handlers.values()) for p in _controllers):
-            _pause_menu(display, controls)
+        # A game can use the menu button itself, but there's always this menu first, with the way out.
+        own_menu = [p for p in _controllers if any(p.menu.handlers.values())]
+        if controls.pressed("menu"):
+            if _pause_menu(display, controls, bool(own_menu)):
+                for down in (True, False):
+                    for player in own_menu:
+                        player.menu.update(down, events=rt.dialog is None)
             continue
         for player, pressing in zip(_controllers, controls.players):
             if together and player is controller:
