@@ -52,7 +52,8 @@ waking it also turns the TV on and to the Pi's input. So does the first button
 after the Pi starts. This needs HDMI-CEC, which is often off in the TV's own
 settings, and called Anynet+, SimpLink or Bravia Sync on some. **Wake the TV too >
 Test it** says what the TV answered, and `~/.local/share/arcade-box/logs/tv.log` has
-the details.
+the details. If the TV turns on but doesn't go to the Pi, look for "1-touch play" in its
+CEC settings.
 
 Joy-Cons work straight away, held sideways with SL and SR on top. A and B are
 the right and bottom buttons, X and Y the top and left ones, and the menu button

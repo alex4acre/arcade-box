@@ -1234,6 +1234,7 @@ class FakeTV:
     """What Linux's CEC driver does, and a TV that says where the Pi is plugged in."""
     def __init__(self, monkeypatch, tmp_path, port=0x2000, hears=True, wakes_on=None):
         self.port, self.hears, self.name, self.sent = port, hears, None, []
+        self.starts_up = 0      # seconds before it says it's on
         self.wakes_on, self.power = wakes_on, None if wakes_on is None else 1    # None: it doesn't say
         (tmp_path / "cec0").touch()
         monkeypatch.setattr(tv, "devices", lambda: [str(tmp_path / "cec0")])
@@ -1243,6 +1244,10 @@ class FakeTV:
     def sleep(self, seconds):
         if seconds and self.hears and self.sent:
             self.port = 0x2000
+        if self.power == 2:
+            self.starts_up -= seconds
+            if self.starts_up <= 0:
+                self.power, self.sent = 0, []
 
     def ioctl(self, fd, request, data, change):
         if request == tv.G_PHYS_ADDR:
@@ -1264,7 +1269,7 @@ class FakeTV:
                 return
             self.sent.append(message.hex())
             if message[1:].hex() == self.wakes_on:
-                self.power = 0
+                self.power = 2 if self.starts_up else 0
             data[50] = 1 if self.hears else 4
 
 
@@ -1275,12 +1280,17 @@ def test_wake_the_tv(monkeypatch, tmp_path, home):
     fake = FakeTV(monkeypatch, tmp_path, port=tv.NOWHERE)
     assert tv.wake() == "" and fake.sent[0] == "f004" and fake.sent[-1] == "4f822000", "it says where the Pi is once it's on"
     fake = FakeTV(monkeypatch, tmp_path, hears=False)
-    assert "CEC" in tv.wake() and fake.sent.count("4004") == 4
+    assert "CEC" in tv.wake() and fake.sent.count("4004") == tv.TRIES
     # Each TV has its own way
-    for way, tries in (("04", 1), ("0d", 2), ("446d", 3)):
+    for way in ("04", "0d", "446d"):
         fake = FakeTV(monkeypatch, tmp_path, wakes_on=way)
-        assert tv.wake() == "" and fake.power == 0 and fake.sent.count("4004") == tries
-        assert fake.sent[-1] == "4f822000"
+        assert tv.wake() == "" and fake.power == 0 and fake.sent[-2:] == ["4004", "4f822000"]
+        assert fake.sent.count("4f822000") > tv.SETTLE // tv.PAUSE, "it says it's on before it listens"
+    fake.sent.clear()
+    assert tv.wake() == "" and fake.sent == ["4f822000"] * 2, "it was on already"
+    fake = FakeTV(monkeypatch, tmp_path, wakes_on="04")
+    fake.starts_up = 30
+    assert tv.wake() == "" and fake.sent == ["4004", "4f822000"] * 6, "asks for the input once a slow TV is on"
     fake = FakeTV(monkeypatch, tmp_path, wakes_on="never")
     assert "stayed off" in tv.wake()
     assert "TV is off" in (home / "logs" / "tv.log").read_text()

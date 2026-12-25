@@ -20,10 +20,13 @@ TV, NOBODY, EVERYONE = 0, 15, 15
 IMAGE_VIEW_ON, TEXT_VIEW_ON, ACTIVE_SOURCE = 0x04, 0x0D, 0x82
 KEY_DOWN, KEY_UP, POWER_ON_KEY = 0x44, 0x45, 0x6D
 ASK_POWER, POWER_IS = 0x8F, 0x90
-ON = 0
-POWER = {ON: "on", 1: "off", 2: "turning on", 3: "turning off"}
+ON, TURNING_ON = 0, 2
+POWER = {ON: "on", 1: "off", TURNING_ON: "turning on", 3: "turning off"}
 HEARD = 1
-PAUSES = (0, 3, 4, 4)           # a TV that's starting up may miss the first time
+PAUSE = 3           # seconds between tries, because a TV that's starting up may miss some
+TRIES = 6           # to turn it on
+TURN_ON_WAIT = 45   # seconds, for a TV that says it's still off
+SETTLE = 15         # seconds. A TV says it's on before it listens to which input it should show
 
 
 def devices():
@@ -68,24 +71,32 @@ def _power(fd, sender):
 
 
 def _wake(path, log):
-    """(did the TV hear it, what it says about its power)"""
-    heard, power = False, None
+    """(did the TV hear it, what it says about its power)
+
+    Turns it on, waits until it says it's on, and then asks for the Pi's input.
+    """
+    heard, power, passed, on_at, tries = False, None, 0, None, 0
     fd = os.open(path, os.O_RDWR)
     try:
-        for i, pause in enumerate(PAUSES):
-            time.sleep(pause)
+        while True:
+            tries += 1
             try:
                 here = _input(fd)       # some TVs only say this once they're on
                 sender = _name(fd) if here != NOWHERE else NOBODY
                 power = _power(fd, sender)
-                log(f"try {i + 1}: input {here:04x}, we are {sender}, TV is {POWER.get(power, 'not saying')}")
-                if i and power == ON:
-                    _send(fd, sender, EVERYONE, ACTIVE_SOURCE, here >> 8, here & 255)
-                    return True, power
-                # Not every TV listens to the same one.
-                ways = [[IMAGE_VIEW_ON]] if i == 0 else [[IMAGE_VIEW_ON], [TEXT_VIEW_ON]]
-                if i > 1 and power is not None:
-                    ways += [[KEY_DOWN, POWER_ON_KEY], [KEY_UP]]
+                log(f"{passed} s: input {here:04x}, we are {sender}, TV is {POWER.get(power, 'not saying')}")
+                if power == ON:
+                    heard = True
+                    if on_at is None:
+                        on_at = passed
+                ways = []
+                if power == ON:
+                    ways = [[IMAGE_VIEW_ON]] if on_at else []       # some want both, every time
+                elif power != TURNING_ON and tries <= TRIES:
+                    # Not every TV listens to the same one.
+                    ways = [[IMAGE_VIEW_ON]] if tries == 1 else [[IMAGE_VIEW_ON], [TEXT_VIEW_ON]]
+                    if tries > 2 and power is not None:
+                        ways += [[KEY_DOWN, POWER_ON_KEY], [KEY_UP]]
                 for way in ways:
                     if _send(fd, sender, TV, *way):
                         heard = True
@@ -93,11 +104,20 @@ def _wake(path, log):
                         log(f"  no answer to {bytes(way).hex()}")
                 if here != NOWHERE:
                     _send(fd, sender, EVERYONE, ACTIVE_SOURCE, here >> 8, here & 255)
+                    log("  asked for the Pi's input")
             except OSError as e:
                 log(f"  {e}")
                 if e.errno not in (errno.ENONET, errno.EBUSY, errno.ENOTCONN):
                     raise
-        return heard, power
+            if on_at is not None:
+                # It was on from the start, or it has had time to get going.
+                done = passed >= on_at + (SETTLE if on_at else PAUSE)
+            else:
+                done = tries >= TRIES if power is None else passed >= TURN_ON_WAIT
+            if done:
+                return heard, power
+            time.sleep(PAUSE)
+            passed += PAUSE
     finally:
         os.close(fd)
 
@@ -113,7 +133,7 @@ def wake():
         try:
             listened, power = _wake(path, lines.append)
             heard = heard or listened
-            if listened and power not in (ON, 2, None):
+            if listened and power not in (ON, TURNING_ON, None):
                 problem = "The TV got the message but stayed off. Look for a TV setting that lets devices turn it on."
         except PermissionError:
             problem = "The Pi doesn't let Arcade Box talk to the TV."
