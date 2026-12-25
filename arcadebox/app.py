@@ -16,6 +16,7 @@ W, H = 640, 360
 BG, PANEL, LINE = (18, 22, 40), (30, 36, 62), (58, 68, 108)
 TEXT, DIM, ACCENT, GOOD, BAD = (240, 240, 232), (160, 168, 196), (255, 200, 64), (120, 214, 130), (255, 130, 110)
 CHECK_EVERY = 6 * 60 * 60     # seconds between looks for a new Arcade Box
+UPDATE_ASLEEP_AFTER, UPDATE_ASLEEP_EVERY = 60, 3 * 60 * 60    # and the same while asleep
 CHECK_GAMES_EVERY = 60 * 60   # and for new versions of the games
 ROWS, ROW_H, LIST_TOP = 7, 34, 62
 LETTERS = ["abcdefghij", "klmnopqrst", "uvwxyz-", "0123456789"]
@@ -56,6 +57,22 @@ class Job:
 
     def _progress(self, text):
         self.text = text
+
+
+class SleepUpdate(Job):
+    """Looks for a new version, and installs it if nobody has come back by then."""
+
+    def __init__(self):
+        self.installing, self.awake = threading.Event(), threading.Event()
+        super().__init__(self._update, None)
+
+    def _update(self, progress):
+        if not system.update_ready():
+            return False, ""
+        self.installing.set()       # before looking at awake, and wake_up() does it the other way around
+        if self.awake.is_set():
+            return False, ""
+        return system.update_app(progress)
 
 
 class App:
@@ -103,7 +120,7 @@ class App:
         self.saved_sound = saved if isinstance(saved, dict) else None
         self.sleep_on = settings.get("sleep") is not False
         self.tv_on = settings.get("wake_tv") is not False
-        self.update_at_start = settings.get("update_at_start") is not False     # see rescue.py
+        self.auto_update = settings.get("auto_update") is not False     # see rescue.py
         self.tv_problem = ""    # from the last time
         self.tv_waking = None
         self.someone_here = False   # has a button been pressed since the start?
@@ -112,12 +129,20 @@ class App:
         level = settings.get("music")
         self.music = level if level in music.LEVELS else "Quiet"
         self.asleep = None      # since when
+        self.sleep_update = None
+        self.sleep_update_at = 0
+        self.settled_at = 0     # until then, controllers showing up doesn't mean someone's there
         self.active_at = self.frame_at = time.monotonic()
         self.restore_sound(True, tries=30)
         threading.Thread(target=self.wait_for_bluetooth, daemon=True).start()
         library.recover()
         self.reload_games()
         self.open_screen()
+        if os.environ.pop("ARCADE_ASLEEP", ""):     # updated in its sleep
+            self.fall_asleep()
+            self.asleep -= 60       # without the text
+            self.settled_at = time.monotonic() + 5
+            self.look_at = 0        # for new games, once it's awake
 
     # --- setup -------------------------------------------------------------
 
@@ -182,7 +207,7 @@ class App:
         write_json(self.settings_file(), {"github_user": self.user, "sources": self.others, "sound": self.saved_sound,
                                           "sleep": self.sleep_on, "sleep_after": self.sleep_after,
                                           "music": self.music, "wake_tv": self.tv_on,
-                                          "update_at_start": self.update_at_start})
+                                          "auto_update": self.auto_update})
 
     def save_sound(self, result):
         """Remember it here, because the Pi can forget after a restart or when the TV was off."""
@@ -402,7 +427,7 @@ class App:
         found = [o.name for o in self.sound[0] if o.chosen]
         playing = sum(p.connected for p in self.controls.players)
         updates = [("Update and restart", "Ready" if self.update_ready else "", self.update_app),
-                   ("Update when the Pi starts", "On" if self.update_at_start else "Off", self.toggle_update_at_start)]
+                   ("Update automatically", "On" if self.auto_update else "Off", self.toggle_auto_update)]
         if self.pi:
             updates.append(("Automatic Pi updates", "On" if self.pi.on else "Off", self.toggle_pi_updates))
             if self.pi.on:
@@ -450,22 +475,49 @@ class App:
         """Black screen, and as little work as possible, until someone presses a button."""
         music.stop()
         self.asleep = time.monotonic()
+        self.sleep_update_at = self.asleep + UPDATE_ASLEEP_AFTER
         self.say("")
         self.controls.wait_for_release()
         # Otherwise their batteries run down. A button connects them again.
         threading.Thread(target=bluetooth.disconnect_controllers, daemon=True).start()
 
     def doze(self, events):
-        if any(e.type in WAKING for e in events) or any(self.controls.pressed(b) for b in ACTIONS + EXTRAS):
-            self.asleep = None
-            self.wake_tv()
-            self.controls.wait_for_release()    # this button was only for waking up
-            return
+        settling = time.monotonic() < self.settled_at
+        if any(e.type in WAKING and not (settling and e.type == pygame.JOYDEVICEADDED) for e in events) \
+                or any(self.controls.pressed(b) for b in ACTIONS + EXTRAS):
+            return self.wake_up()
         self.screen.fill((0, 0, 0))
         if time.monotonic() - self.asleep < 6:
             self.text("Sleeping. Press a button to wake up.", W // 2, H // 2 - 10, 22, DIM, center=True)
         pygame.display.flip()
         self.clock.tick(8)
+
+    def wake_up(self):
+        self.asleep, self.someone_here = None, True
+        self.wake_tv()
+        self.controls.wait_for_release()    # this button was only for waking up
+        update, self.sleep_update = self.sleep_update, None
+        if update:
+            update.awake.set()
+            if update.installing.is_set():      # too late to stop, so Bigfoot walks until it's done
+                update.done, update.since = self.updated, time.monotonic()
+                self.job, self.silent = update, False
+
+    def update_asleep(self):
+        """New versions install while nobody is playing."""
+        if self.sleep_update:
+            try:
+                (restart, _), _ = self.sleep_update.results.get_nowait()
+            except queue.Empty:
+                return
+            except TypeError:       # it went wrong, so try again later
+                restart = False
+            self.sleep_update = None
+            if restart:
+                self.restart, self.running = True, False
+        elif self.auto_update and time.monotonic() >= self.sleep_update_at:
+            self.sleep_update_at = time.monotonic() + UPDATE_ASLEEP_EVERY
+            self.sleep_update = SleepUpdate()
 
     def rest(self, events):
         """Go to sleep after a while without anybody."""
@@ -483,11 +535,11 @@ class App:
         if self.sleep_on and now - self.active_at >= self.sleep_after * 60:
             self.fall_asleep()
 
-    def toggle_update_at_start(self):
-        self.update_at_start = not self.update_at_start
+    def toggle_auto_update(self):
+        self.auto_update = not self.auto_update
         self.save_settings()
-        self.say("Turning the Pi off and on gets the newest Arcade Box, even if this one won't open."
-                 if self.update_at_start else "Arcade Box only updates when you choose Update and restart.", GOOD)
+        self.say("New versions install while Arcade Box sleeps, and when the Pi starts."
+                 if self.auto_update else "Arcade Box only updates when you choose Update and restart.", GOOD)
 
     def wake_tv(self):
         """Turn the TV on and to the Pi, if it was off or on something else."""
@@ -886,13 +938,13 @@ class App:
         self.start_job(lambda progress: system.needs_password(), checked)
 
     def update_app(self):
-        def done(result):
-            restart, text = result
-            if restart:
-                self.restart, self.running = True, False
-            self.say(text)
+        self.start_job(system.update_app, self.updated)
 
-        self.start_job(system.update_app, done)
+    def updated(self, result):
+        restart, text = result
+        if restart:
+            self.restart, self.running = True, False
+        self.say(text)
 
     def check_for_update(self):
         """Look for a new version now and then, without holding anything up."""
@@ -1254,9 +1306,11 @@ class App:
         self.clock.tick(30)
 
     def run(self):
-        if self.user:
+        if self.user and not self.asleep:
             self.refresh()
         while self.running:
+            if self.asleep:
+                self.update_asleep()
             if not self.job and not self.asleep:
                 self.check_for_update()
                 self.check_bluetooth()
@@ -1266,4 +1320,6 @@ class App:
             self.frame()
         pygame.quit()
         if self.restart:
+            if self.asleep:
+                os.environ["ARCADE_ASLEEP"] = "1"
             system.restart()

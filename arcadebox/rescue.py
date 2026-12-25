@@ -46,7 +46,7 @@ def run(command, timeout=60, skip=None):
 def first_time():
     """Is this the first start since the Pi was turned on? Also remembers it."""
     try:
-        if json.loads((data_dir() / "settings.json").read_text()).get("update_at_start") is False:
+        if json.loads((data_dir() / "settings.json").read_text()).get("auto_update") is False:
             return False
     except (OSError, ValueError, AttributeError):
         pass

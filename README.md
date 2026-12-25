@@ -24,11 +24,11 @@ Choose **System > Updates > Update and restart** to download it, install anythin
 needs and start it. If your Pi asks for a password for `sudo`, Arcade Box tells
 you you to run `./install.sh` in a terminal to finish.
 
-It also updates by itself the first time it opens after the Pi starts, before
-anything else. So if a version ever won't open, turn the Pi off and on: once the
-fix is on GitHub, that installs it. Any button skips the look. For this, turn on
-**System > Sleep and start > Start when the Pi turns on**. **System > Updates >
-Update when the Pi starts** turns it off.
+It also updates by itself: every few hours while it sleeps, and the first time it
+opens after the Pi starts, before anything else. So if a version ever won't open,
+turn the Pi off and on: once the fix is on GitHub, that installs it. Any button skips
+the look. For this, turn on **System > Sleep and start > Start when the Pi turns
+on**. **System > Updates > Update automatically** turns both off.
 
 **System > Games > Other people's games** adds up to six more places to look: a GitHub
 name for all of someone's games, or `name/repository` for one. Their MakeCode

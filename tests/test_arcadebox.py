@@ -796,10 +796,87 @@ def test_only_once_after_the_pi_starts(home, tmp_path, monkeypatch):
 def test_update_at_start_setting(app, stick, monkeypatch, tmp_path):
     monkeypatch.setattr(rescue, "BOOT_ID", tmp_path / "boot_id")
     (tmp_path / "boot_id").write_text("one")
-    open_row(app, stick, "Update when the Pi starts")
-    assert not app.update_at_start and not rescue.first_time() and not App(windowed=True).update_at_start
-    open_row(app, stick, "Update when the Pi starts")
+    open_row(app, stick, "Update automatically")
+    assert not app.auto_update and not rescue.first_time() and not App(windowed=True).auto_update
+    open_row(app, stick, "Update automatically")
     assert rescue.first_time()
+
+
+def test_updates_while_asleep(app, stick, monkeypatch):
+    ready, results, go, ran = [False], [(True, "Updated!")], threading.Event(), []
+    monkeypatch.setattr(system, "update_ready", lambda: ran.append("look") or ready[0])
+    monkeypatch.setattr(system, "update_app", lambda progress: go.wait(10) and ran.append("install") or results[0])
+
+    def sleep():
+        app.fall_asleep()
+        app.frame()
+        app.frame()
+        app.update_asleep()
+        assert not app.sleep_update, "not at once"
+        app.sleep_update_at = 0
+        app.update_asleep()
+
+    def settle():
+        deadline = time.monotonic() + 5
+        while app.sleep_update and time.monotonic() < deadline:
+            app.update_asleep()
+            app.frame()
+    sleep()
+    settle()
+    app.update_asleep()
+    assert ran == ["look"] and app.asleep and app.running and not app.sleep_update, "nothing new, and not again for hours"
+
+    # Somebody comes back during an install, which then didn't work out.
+    press(app, stick, 11)
+    ready[0], results[0] = True, (False, "Kept the old one")
+    sleep()
+    assert app.sleep_update.installing.wait(5)
+    press(app, stick, 11)
+    assert not app.asleep and app.job and app.running
+    go.set()
+    finish_job(app)
+    assert app.running and app.message[0] == "Kept the old one"
+
+    results[0] = (True, "Updated!")
+    app.auto_update = False
+    sleep()
+    assert not app.sleep_update
+    app.auto_update = True
+    app.update_asleep()
+    settle()
+    assert app.restart and app.asleep and not app.running
+    seen = []
+    monkeypatch.setattr(system, "restart", lambda: seen.append(1))
+    monkeypatch.setattr(pygame, "quit", lambda: None)
+    monkeypatch.setenv("ARCADE_ASLEEP", "")
+    app.run()
+
+    again = App(windowed=True)
+    assert seen and again.asleep and "ARCADE_ASLEEP" not in app_module.os.environ
+    pygame.event.post(pygame.event.Event(pygame.JOYDEVICEADDED, device_index=0))
+    again.frame()
+    assert again.asleep, "a controller that was there all along"
+    assert not any(again.screen.get_at((x, y))[:3] != (0, 0, 0) for x in range(0, 640, 5) for y in range(0, 360, 5))
+    again.settled_at = 0
+    pygame.event.post(pygame.event.Event(pygame.JOYDEVICEADDED, device_index=0))
+    again.frame()
+    assert not again.asleep and not App(windowed=True).asleep
+
+
+def test_nobody_waits_for_an_update_that_has_not_begun(app, stick, monkeypatch):
+    go = threading.Event()
+    monkeypatch.setattr(system, "update_ready", lambda: go.wait(10))
+    monkeypatch.setattr(system, "update_app", lambda progress: 1 / 0)
+    app.fall_asleep()
+    app.frame()
+    app.sleep_update_at = 0
+    app.update_asleep()
+    update = app.sleep_update
+    app.frame()
+    press(app, stick, 11)
+    assert not app.asleep and not app.job
+    go.set()
+    assert update.results.get(timeout=5) == ((False, ""), "")
 
 
 def test_update_alert_and_menu(app, monkeypatch):
