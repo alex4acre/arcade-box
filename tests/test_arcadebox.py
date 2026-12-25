@@ -1464,21 +1464,66 @@ def test_sound_in_settings(app, monkeypatch):
     assert done[2:] == [("tv", 100), "chime"]
 
     # It's remembered, and put back the next time, even if the TV takes a while.
-    monkeypatch.setattr(sound, "outputs", lambda: outputs[:1] if len(waits) < 2 else outputs)
-    monkeypatch.setattr(app_module, "time", SimpleNamespace(monotonic=time.monotonic, sleep=lambda s: waits.append(s)))
-    waits = []
+    here, now, repairs = [outputs[0]], [1000.0], []
+    monkeypatch.setattr(sound, "outputs", lambda: here)
+    monkeypatch.setattr(sound, "status", lambda: (list(here), ""))
+    monkeypatch.setattr(sound, "screen_connected", lambda: True)
+    monkeypatch.setattr(sound, "look_again", lambda: repairs.append(1))
+    monkeypatch.setattr(app_module, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: None))
+
+    def wait(app, seconds):
+        for _ in range(seconds):
+            now[0] += 1
+            app.keep_sound()
+            app.sound_looking.join(5)
+
+    def saved():
+        return json.loads(app.settings_file().read_text())["sound"]
     outputs[1].volume = 100
     app.save_sound((outputs, ""))
     outputs[0].chosen, outputs[1].chosen, outputs[1].volume, outputs[1].id = True, False, 0, "tv-2"
     done.clear()
     again = App(windowed=True)
-    deadline = time.monotonic() + 5
-    while not done and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert done == ["tv-2"] and outputs[1].volume == 100 and len(waits) == 2
+    wait(again, 15)
+    assert not done and not repairs
+    here.append(outputs[1])
+    wait(again, 3)
+    assert done == ["tv-2"] and outputs[1].volume == 100 and again.music_again
     again.user = "someone-else"
     again.save_settings()
-    assert json.loads(again.settings_file().read_text())["sound"]["name"] == "TV (HDMI)"
+    assert saved()["name"] == "TV (HDMI)"
+
+    # The TV goes off, and somebody makes the headphones louder. The choice is still the TV.
+    here.remove(outputs[1])
+    outputs[0].chosen, outputs[1].chosen = True, False
+    wait(again, 11)
+    assert again.sound_lost
+    again.sound = list(here), ""
+    assert again.sound_rows()[0][1] == "Headphone jack for now"
+    again.change_volume()
+    finish_job(again)
+    assert saved()["name"] == "TV (HDMI)" and saved()["volume"] == 100
+    wait(again, 300)
+    assert len(repairs) == 3, "not forever"
+    done.clear()
+    again.choose_sound()
+    [again_action] = [act for label, act in again.dialog[1] if "look again" in label]
+    again.dialog = None
+    again_action()
+    finish_job(again)
+    assert "still saved" in again.message[0] and len(repairs) == 4
+    here.append(outputs[1])
+    wait(again, 11)
+    assert done == ["tv-2"] and not again.sound_lost
+
+    # Changed on the desktop on purpose: left alone while the TV stays there.
+    outputs[0].chosen, outputs[1].chosen = True, False
+    wait(again, 30)
+    assert done == ["tv-2"]
+    again.asleep = now[0]
+    again.wake_up()
+    wait(again, 3)
+    assert done == ["tv-2", "tv-2"], "but waking up goes back to what was saved"
 
 
 # --- the Pi's own updates --------------------------------------------------

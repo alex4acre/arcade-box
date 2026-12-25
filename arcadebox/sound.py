@@ -8,7 +8,9 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import pygame
 
@@ -113,11 +115,15 @@ def choose(output):
     set_volume(output, output.volume if output.volume >= VOLUMES[0] else 60)
 
 
+def find(saved, found):
+    """The saved output among these, or None."""
+    return next((o for o in found if o.id == saved.get("id") and o.name == saved.get("name")), None) \
+        or next((o for o in found if o.name == saved.get("name")), None)       # wpctl's numbers change
+
+
 def restore(saved, volume_too):
     """Go back to the saved output. False if it isn't there, or not yet."""
-    found = outputs()
-    output = next((o for o in found if o.id == saved.get("id") and o.name == saved.get("name")), None) \
-        or next((o for o in found if o.name == saved.get("name")), None)       # wpctl's numbers change
+    output = find(saved, outputs())
     if not output:
         return False
     if volume_too and saved.get("volume") in range(1, 101):
@@ -126,6 +132,29 @@ def restore(saved, volume_too):
     elif not output.chosen:
         choose(output)
     return True
+
+
+def screen_connected():
+    """Is a TV on the HDMI cable, as far as the Pi can tell?"""
+    for path in Path("/sys/class/drm").glob("card*-HDMI*/status"):
+        try:
+            if path.read_text().strip() == "connected":
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def look_again():
+    """Restart what finds the outputs. If the TV was off when it looked, it can miss HDMI for good."""
+    for service in ("wireplumber", "pipewire-media-session", "pulseaudio"):
+        try:
+            if subprocess.run(["systemctl", "--user", "--quiet", "is-active", service], timeout=10).returncode == 0:
+                subprocess.run(["systemctl", "--user", "restart", service], capture_output=True, timeout=30)
+                time.sleep(3)
+                return
+        except (OSError, subprocess.SubprocessError):
+            return
 
 
 def next_volume(percent):

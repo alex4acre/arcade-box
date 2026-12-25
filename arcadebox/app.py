@@ -23,6 +23,7 @@ LETTERS = ["abcdefghij", "klmnopqrst", "uvwxyz-", "0123456789"]
 SLEEP_TIMES = (5, 10, 15, 30, 60)   # minutes
 WAKING = (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.JOYBUTTONDOWN, pygame.JOYDEVICEADDED)
 TV_TEST_WAIT = 20       # seconds
+SOUND_REPAIRS = (20, 60, 240)      # seconds without the saved output, before trying to bring it back
 MAX_SOURCES = 6         # other people, as many as fit in the menu
 # For passwords, one page at a time
 PAGES = [["abcdefghij", "klmnopqrst", "uvwxyz-_.@", "0123456789"],
@@ -134,7 +135,8 @@ class App:
         self.sleep_update_at = 0
         self.settled_at = 0     # until then, controllers showing up doesn't mean someone's there
         self.active_at = self.frame_at = time.monotonic()
-        self.restore_sound(True, tries=30)
+        self.sound_looking = None
+        self.expect_sound()
         threading.Thread(target=self.wait_for_bluetooth, daemon=True).start()
         library.recover()
         self.reload_games()
@@ -212,30 +214,55 @@ class App:
 
     def save_sound(self, result):
         """Remember it here, because the Pi can forget after a restart or when the TV was off."""
-        self.sound = result
+        self.sound, self.sound_lost = result, False
         now = next((o for o in result[0] if o.chosen), None)
         if now:
             self.saved_sound = {"id": now.id, "name": now.name, "volume": now.volume}
             self.save_settings()
 
-    def restore_sound(self, volume_too, tries=1):
-        """Quietly go back to the saved sound. Just after the Pi starts, it may not be there yet."""
+    def restore_sound(self):
+        """Quietly go back to the saved sound before a game."""
         saved = self.saved_sound
 
         def work():
-            for _ in range(tries):
-                if self.saved_sound is not saved:       # something else was chosen meanwhile
-                    return
-                try:
-                    if sound.restore(saved, volume_too):
-                        self.music_again = True     # in case it plays on another output
-                        return
-                except sound.SoundError:
-                    pass
-                if tries > 1:
-                    time.sleep(2)
+            try:
+                if self.saved_sound is saved and sound.restore(saved, False):
+                    self.music_again = True     # in case it plays on another output
+            except sound.SoundError:
+                pass
         if saved:
             threading.Thread(target=work, daemon=True).start()
+
+    def expect_sound(self):
+        """The saved output may have gone, or come back, while nobody looked."""
+        self.sound_lost, self.sound_lost_at, self.sound_at = True, time.monotonic(), 0
+        self.sound_repairs = list(SOUND_REPAIRS)
+
+    def keep_sound(self, playing=False):
+        """HDMI sound comes and goes with the TV. Go back to it, with its volume, as soon as it's there."""
+        now, saved = time.monotonic(), self.saved_sound
+        if not saved or now < self.sound_at or self.sound_looking and self.sound_looking.is_alive():
+            return
+        self.sound_at = now + (2 if self.sound_lost and now - self.sound_lost_at < 60 else 10)
+        repair = bool(self.sound_lost and not playing and self.sound_repairs and
+                      now - self.sound_lost_at > self.sound_repairs[0])
+        if repair:
+            self.sound_repairs.pop(0)
+
+        def look():
+            try:
+                if not sound.find(saved, sound.outputs()):
+                    if not self.sound_lost:
+                        self.expect_sound()
+                    elif repair and "HDMI" in str(saved.get("name")) and sound.screen_connected():
+                        sound.look_again()
+                elif self.sound_lost and self.saved_sound is saved and not self.job:
+                    self.sound_lost = not sound.restore(saved, True)
+                    self.music_again = True
+            except sound.SoundError:
+                pass
+        self.sound_looking = threading.Thread(target=look, daemon=True)
+        self.sound_looking.start()
 
     # --- drawing -----------------------------------------------------------
 
@@ -495,6 +522,7 @@ class App:
 
     def wake_up(self):
         self.asleep, self.someone_here = None, True
+        self.expect_sound()
         self.wake_tv()
         self.controls.wait_for_release()    # this button was only for waking up
         update, self.sleep_update = self.sleep_update, None
@@ -612,10 +640,13 @@ class App:
     def sound_rows(self):
         found, problem = self.sound
         tune = ("Menu music", self.music, self.change_music)
+        waiting = self.saved_sound and not sound.find(self.saved_sound, found) and self.saved_sound.get("name")
+        if not found and waiting and problem:
+            return [("Sound comes out of", f"{waiting} is missing", self.find_sound, DIM), tune]
         if not found:
             return [tune, ("Sound", "Not available" if problem else "", lambda: self.say(problem or "Looking..."), DIM)]
         now = next((o for o in found if o.chosen), None)
-        rows = [("Sound comes out of", now.name if now else "Choose", self.choose_sound)]
+        rows = [("Sound comes out of", (f"{now.name} for now" if waiting else now.name) if now else "Choose", self.choose_sound)]
         if now:
             rows.append(("Volume  (A: louder)", "Muted" if now.muted else f"{now.volume}%", self.change_volume))
         return [*rows, tune]
@@ -640,8 +671,32 @@ class App:
             self.start_job(work, done, silent=True)
 
         self.open_dialog("Where should the sound come out?", [
-            (o.name + ("  (now)" if o.chosen else ""), lambda o=o: pick(o)) for o in self.sound[0][:6]]
+            (o.name + ("  (now)" if o.chosen else ""), lambda o=o: pick(o)) for o in self.sound[0][:5]]
+            + ([(f"{self.saved_sound['name']}: look again", self.find_sound)]
+               if self.saved_sound and not sound.find(self.saved_sound, self.sound[0]) else [])
             + [("Cancel", lambda: None)])
+
+    def find_sound(self):
+        """The saved output is missing. Usually the TV is off."""
+        saved = self.saved_sound
+
+        def work(progress):
+            progress(f"Looking for {saved['name']}...")
+            sound.look_again()
+            for _ in range(5):
+                if sound.restore(saved, True):
+                    sound.chime()
+                    return sound.status(), True
+                time.sleep(1)
+            return sound.status(), False
+
+        def done(result):
+            self.sound, worked = result
+            self.sound_lost = not worked
+            self.say(f"The sound comes out of {saved['name']} again." if worked else
+                     f"{saved['name']} isn't there. Is the TV on? It's still saved, and comes back by itself.",
+                     GOOD if worked else BAD)
+        self.start_job(work, done, silent=True)
 
     def change_volume(self):
         output = next((o for o in self.sound[0] if o.chosen), None)
@@ -655,7 +710,12 @@ class App:
             sound.chime()
             return sound.status()
 
-        self.start_job(work, self.save_sound, silent=True)
+        def done(result):
+            if self.saved_sound and not sound.find(self.saved_sound, [output]):
+                self.sound = result     # just for now, so the saved one stays saved
+            else:
+                self.save_sound(result)
+        self.start_job(work, done, silent=True)
 
     def player_rows(self):
         """Who is player 1, once there are two controllers."""
@@ -814,7 +874,7 @@ class App:
     def start_game(self, game):
         started = time.monotonic()
         music.stop()
-        self.restore_sound(False)       # the TV may have been off for a while
+        self.restore_sound()        # the TV may have been off for a while
 
         def starting():
             """Keep the window up, so the desktop doesn't show while the game starts."""
@@ -830,6 +890,7 @@ class App:
         def playing(seconds):
             """The window stays open behind the game, so the desktop doesn't show when that ends."""
             nonlocal menu_drawn
+            self.keep_sound(playing=True)
             if pygame.display.get_init():
                 pygame.event.get()          # or the desktop thinks Arcade Box hangs
                 if seconds > 2 and not menu_drawn:
@@ -1334,6 +1395,7 @@ class App:
                 self.check_bluetooth()
                 self.check_for_games()
             if not self.asleep:
+                self.keep_sound()
                 self.play_music()
             self.frame()
         pygame.quit()

@@ -62,7 +62,8 @@ this in **System > Controllers > Controller setup**, which also puts a Joy-Con b
 the standard buttons.
 
 **System > Sound > Sound comes out of** picks the TV or the headphone jack, and plays
-three notes so you know it works. **Volume** is just below it, and so is **Menu
+three notes so you know it works. Your choice is saved: if the TV was
+off and HDMI is missing, the sound goes back to it by itself. **Volume** is just below it, and so is **Menu
 music**: Quiet, Medium, Loud or Off. It stops while you play. MakeCode games
 with songs also have **Music** in their pause menu.
 
