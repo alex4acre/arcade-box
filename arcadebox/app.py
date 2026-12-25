@@ -103,6 +103,7 @@ class App:
         self.saved_sound = saved if isinstance(saved, dict) else None
         self.sleep_on = settings.get("sleep") is not False
         self.tv_on = settings.get("wake_tv") is not False
+        self.update_at_start = settings.get("update_at_start") is not False     # see rescue.py
         self.tv_problem = ""    # from the last time
         self.tv_waking = None
         self.someone_here = False   # has a button been pressed since the start?
@@ -180,7 +181,8 @@ class App:
     def save_settings(self):
         write_json(self.settings_file(), {"github_user": self.user, "sources": self.others, "sound": self.saved_sound,
                                           "sleep": self.sleep_on, "sleep_after": self.sleep_after,
-                                          "music": self.music, "wake_tv": self.tv_on})
+                                          "music": self.music, "wake_tv": self.tv_on,
+                                          "update_at_start": self.update_at_start})
 
     def save_sound(self, result):
         """Remember it here, because the Pi can forget after a restart or when the TV was off."""
@@ -399,7 +401,8 @@ class App:
         """{name: (note, rows)}"""
         found = [o.name for o in self.sound[0] if o.chosen]
         playing = sum(p.connected for p in self.controls.players)
-        updates = [("Update and restart", "Ready" if self.update_ready else "", self.update_app)]
+        updates = [("Update and restart", "Ready" if self.update_ready else "", self.update_app),
+                   ("Update when the Pi starts", "On" if self.update_at_start else "Off", self.toggle_update_at_start)]
         if self.pi:
             updates.append(("Automatic Pi updates", "On" if self.pi.on else "Off", self.toggle_pi_updates))
             if self.pi.on:
@@ -479,6 +482,12 @@ class App:
             self.wake_tv()
         if self.sleep_on and now - self.active_at >= self.sleep_after * 60:
             self.fall_asleep()
+
+    def toggle_update_at_start(self):
+        self.update_at_start = not self.update_at_start
+        self.save_settings()
+        self.say("Turning the Pi off and on gets the newest Arcade Box, even if this one won't open."
+                 if self.update_at_start else "Arcade Box only updates when you choose Update and restart.", GOOD)
 
     def wake_tv(self):
         """Turn the TV on and to the Pi, if it was off or on something else."""

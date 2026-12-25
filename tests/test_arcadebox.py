@@ -15,7 +15,7 @@ import pygame
 import pytest
 
 from arcadebox import app as app_module
-from arcadebox import bluetooth, github, library, sound, system, tv
+from arcadebox import bluetooth, github, library, rescue, sound, system, tv
 from arcadebox.app import App
 from arcadebox.paths import controls_file
 from arcadebox.platforms import PLATFORMS
@@ -727,6 +727,79 @@ def test_update_that_needs_a_password_says_what_to_run(checkout):
     publish("new = 1", install="exit 1")
     restart, message = system.update_app()
     assert not restart and "install.sh" in message
+
+
+@pytest.fixture
+def rescued(checkout, monkeypatch):
+    """Runs the update that comes before the app, on that copy."""
+    copy, publish = checkout
+    monkeypatch.setattr(rescue, "APP_DIR", copy)
+    monkeypatch.setattr(rescue, "ONLINE_WAIT", 0)
+    return copy, publish, copy / "arcadebox" / "app.py", lambda: rescue.update(threading.Event())
+
+
+def test_update_before_the_app(rescued):
+    copy, publish, app_file, update = rescued
+    assert update() == "up to date"
+    publish("new = 1")
+    (copy / ".git" / "index.lock").touch()      # the plug was pulled last time
+    assert update() == "updated" and app_file.read_text() == "new = 1" and (copy / "installed").exists()
+    publish("def oops(:")
+    assert "old one was kept" in update() and app_file.read_text() == "new = 1"
+    publish("newer = 1", install="exit 1")
+    assert "didn't finish" in update() and app_file.read_text() == "newer = 1"
+
+
+def test_a_version_that_does_not_open_is_replaced(rescued):
+    copy, publish, app_file, update = rescued
+    app_file.write_text("mine = 1")
+    publish("new = 1")
+    assert "changed on this Pi" in update() and app_file.read_text() == "mine = 1", "it works, so leave it"
+    app_file.write_text("damaged by a power cut(")     # another size, or Python uses its saved copy
+    assert update() == "updated" and app_file.read_text() == "new = 1"
+    stash = subprocess.run(["git", "-C", str(copy), "stash", "show", "-p"], capture_output=True, text=True).stdout
+    assert "damaged by a power cut(" in stash, "nothing is lost"
+    app_file.write_text("damaged again(")
+    assert update() == "updated" and app_file.read_text() == "new = 1", "also without a newer version"
+
+
+def test_update_before_the_app_offline(rescued, monkeypatch):
+    copy, publish, app_file, update = rescued
+    subprocess.run(["git", "-C", str(copy), "remote", "set-url", "origin", str(copy / "gone")], check=True)
+    assert "couldn't reach" in update()
+    skip = threading.Event()
+    skip.set()
+    monkeypatch.setattr(rescue, "ONLINE_WAIT", 60)
+    assert rescue.update(skip) == "skipped"
+
+
+def test_only_once_after_the_pi_starts(home, tmp_path, monkeypatch):
+    boot = tmp_path / "boot_id"
+    monkeypatch.setattr(rescue, "BOOT_ID", boot)
+    assert not rescue.first_time(), "not Linux"
+    boot.write_text("one")
+    assert rescue.first_time() and not rescue.first_time()
+    boot.write_text("two")
+    seen = []
+    monkeypatch.setattr(rescue, "update", lambda skip, say: say("Hi", True) or skip.wait(10) and seen.append("skipped") or "done")
+    monkeypatch.setattr(rescue.sys, "argv", ["x", "--windowed"])
+    threading.Timer(1, lambda: pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_z))).start()
+    rescue.main()
+    assert seen == ["skipped"] and "done" in (home / "logs" / "start-update.log").read_text()
+    boot.write_text("three")
+    monkeypatch.setattr(rescue, "show", lambda *a: 1 / 0)
+    monkeypatch.setattr(rescue, "update", lambda skip, say: seen.append("no screen") or "done")
+    rescue.main()
+    assert seen[-1] == "no screen"
+
+
+def test_update_at_start_setting(app, stick, monkeypatch, tmp_path):
+    monkeypatch.setattr(rescue, "BOOT_ID", tmp_path / "boot_id")
+    (tmp_path / "boot_id").write_text("one")
+    open_row(app, stick, "Update when the Pi starts")
+    assert not app.update_at_start and not rescue.first_time() and not App(windowed=True).update_at_start
+    open_row(app, stick, "Update when the Pi starts")
+    assert rescue.first_time()
 
 
 def test_update_alert_and_menu(app, monkeypatch):
