@@ -1574,6 +1574,32 @@ def test_only_games_that_tell_fall_asleep(tmp_path, monkeypatch):
     assert running.idle() == 0
 
 
+def test_a_stuck_button_is_not_somebody_playing(app, stick, tmp_path, monkeypatch):
+    """A drifting stick, or a controller that lies on a button."""
+    file = tmp_path / "active"
+    monkeypatch.setenv("ARCADE_ACTIVE_FILE", str(file))
+    controls = Controls(controls_file())
+    controls.update([])
+
+    def told():
+        file.unlink(missing_ok=True)
+        controls._active_at -= 10
+        controls.update([])
+        return file.exists()
+    assert not told()
+    stick.buttons[11] = 1
+    assert told() and not told() and controls.held("down")
+    stick.buttons[0] = 1
+    assert told(), "somebody is playing after all"
+    stick.buttons[0] = 0
+    assert told() and not told()
+
+    app.frame()     # the menus do the same
+    app.active_at -= 3600
+    app.frame()
+    assert app.asleep
+
+
 def test_hold_menu_to_sleep(app, stick, monkeypatch):
     now, gone = [1000.0], []
     monkeypatch.setattr(app_module, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: None))

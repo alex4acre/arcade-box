@@ -603,10 +603,10 @@ class App:
         now = time.monotonic()
         # A long time since the last frame means a game was running.
         if self.job or now - self.frame_at > 2 or any(e.type in WAKING for e in events) \
-                or any(self.controls.held(b) for b in ACTIONS + EXTRAS):
+                or self.controls.changed:
             self.active_at = now
         self.frame_at = now
-        if any(self.controls.held(b) for b in ACTIONS + EXTRAS if b != "menu"):
+        if self.controls.changed and any(self.controls.held(b) for b in ACTIONS + EXTRAS if b != "menu"):
             self.pressed_at = now
         # Not at the start itself: the Pi may restart at night, for an update or after a power cut.
         if not self.someone_here and (any(e.type in (pygame.KEYDOWN, pygame.JOYBUTTONDOWN) for e in events)
