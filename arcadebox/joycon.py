@@ -3,18 +3,28 @@ import pygame
 
 from .sdk.arcade_input import JOYCON_LEFT, JOYCON_RIGHT, built_in, input_active
 
-W, H = 440, 150
-SHAPES = {      # number: (what's on it, x, y, size). The buttons are numbered like Linux does
-    "left": {2: ("SL", 130, 8, 0), 4: ("SR", 310, 8, 0), 5: ("-", 62, 42, 11), 6: ("", 128, 92, 30),
-             1: ("L", 14, 112, 11), 3: ("ZL", 14, 78, 11), 0: ("", 408, 46, 9),
-             7: ("", 272, 88, 17), 8: ("", 356, 88, 17), 9: ("", 314, 124, 17), 10: ("", 314, 52, 17)},
-    "right": {4: ("SL", 130, 8, 0), 6: ("SR", 310, 8, 0), 8: ("+", 398, 42, 11), 10: ("", 128, 92, 30),
-              5: ("R", 426, 112, 11), 7: ("ZR", 426, 78, 11), 9: ("", 32, 46, 9),
-              0: ("", 272, 88, 17), 2: ("", 356, 88, 17), 1: ("", 314, 124, 17), 3: ("", 314, 52, 17)},
+W, H = 600, 190
+BODY = pygame.Rect(80, 32, 440, 132)
+TOP, BOTTOM, LEFT, RIGHT = 9, 181, 68, 532      # where the names go, around the Joy-Con
+FACE = {"left": ((352, 104), (308, BOTTOM)), "right": ((436, 104), (482, BOTTOM)),
+        "down": ((394, 140), (394, BOTTOM)), "up": ((394, 68), (290, 16))}
+SL, SR = ((210, 28), (210, TOP)), ((390, 28), (390, TOP))
+SHAPES = {      # number: (where it is, where its name goes, size, what's printed on it). Numbered like Linux does
+    "left": {2: (*SL, 0, ""), 4: (*SR, 0, ""), 5: ((142, 58), (LEFT, 58), 11, "-"),
+             3: ((94, 94), (LEFT, 94), 11, ""), 1: ((94, 128), (LEFT, 128), 11, ""),
+             0: ((488, 62), (RIGHT, 62), 9, ""),
+             7: (*FACE["left"], 17, ""), 8: (*FACE["right"], 17, ""),
+             9: (*FACE["down"], 17, ""), 10: (*FACE["up"], 17, "")},
+    "right": {4: (*SL, 0, ""), 6: (*SR, 0, ""), 8: ((478, 58), (RIGHT, 58), 11, "+"),
+              7: ((506, 94), (RIGHT, 94), 11, ""), 5: ((506, 128), (RIGHT, 128), 11, ""),
+              9: ((112, 62), (LEFT, 62), 9, ""),
+              0: (*FACE["left"], 17, ""), 2: (*FACE["right"], 17, ""),
+              1: (*FACE["down"], 17, ""), 3: (*FACE["up"], 17, "")},
 }
-STICK = {"left": 6, "right": 10}        # pushed in
-AROUND = {"up": (0, -44), "down": (0, 44), "left": (-50, 0), "right": (50, 0)}
-BODY, EDGE, DARK, LIGHT, GRAY = (58, 68, 104), (112, 124, 168), (24, 27, 44), (240, 242, 250), (112, 118, 146)
+STICK_AT, STICK_SIZE = pygame.Vector2(208, 104), 30
+STICK = {"left": 6, "right": 10}        # its number, for pushing it in
+AROUND = {"up": (0, -50), "down": (0, 48), "left": (-68, 0), "right": (68, 0)}
+SHELL, EDGE, DARK, LIGHT, LINE = (58, 68, 104), (112, 124, 168), (24, 27, 44), (240, 242, 250), (170, 178, 208)
 USED, DOWN = (255, 200, 60), (120, 220, 130)
 
 
@@ -23,62 +33,64 @@ def side(stick):
 
 
 def picture(stick, mapping, fonts):
-    """mapping: {action: source}. What's pressed right now lights up."""
-    which = side(stick)
-    standard, shape = built_in(stick), SHAPES[which]
+    """mapping: {action: source}. Only the buttons that do something, with their names around it.
+    What's pressed right now lights up."""
+    which, standard = side(stick), built_in(stick)
     does = {source[1]: action for action, source in mapping.items() if source[0] == "button"}
     found = pygame.Surface((W, H), pygame.SRCALPHA)
+    corners = {"border_top_left_radius": 14, "border_top_right_radius": 14,
+               "border_bottom_left_radius": 60, "border_bottom_right_radius": 60}
+    names = []
 
-    def write(text, x, y, size, color):
-        image = fonts[size].render(text, True, color)
-        found.blit(image, image.get_rect(center=(x, y)))
+    def name(text, at, button, size):
+        """Written at the end of a line that starts at the edge of the button."""
+        at, button = pygame.Vector2(at), pygame.Vector2(button)
+        image = fonts[22].render(text.upper(), True, LIGHT)
+        box = image.get_rect(center=at)
+        if at.x == LEFT:
+            box.right = LEFT
+        elif at.x == RIGHT:
+            box.left = RIGHT
+        away = (at - button).normalize()
+        inside = box.inflate(8, 4).clipline(button, box.center)
+        pygame.draw.line(found, LINE, button + away * size, inside[0] if inside else at, 2)
+        names.append((image, box))
 
-    def button(number, name, x, y, size):
-        action, pressed = does.get(number), input_active(stick, ["button", number])
-        color = DOWN if pressed else USED if action else DARK
-        label = (action or name).upper()
-        if not size:                                    # SL and SR, on the edge
-            pygame.draw.rect(found, color, (x - 34, y - 8, 68, 20), border_radius=6)
-            return write(label, x, y + 2, 18, DARK if action else GRAY)
-        pygame.draw.circle(found, color, (x, y), size)
-        pygame.draw.circle(found, EDGE, (x, y), size, 1)
-        if action and len(label) > 1 or action and size < 17:
-            # Too long for the button, so next to it, where there's room.
-            width = fonts[18].size(label)[0] // 2
-            if size < 17:
-                write(name, x, y, 18, DARK)
-                x += (size + 6 + width) * (1 if x < W // 2 else -1)
-                return write(label, x, y, 18, LIGHT)
-            pygame.draw.rect(found, color, (x - width - 6, y - 12, width * 2 + 12, 24), border_radius=12)
-            return write(label, x, y, 18, DARK)
-        write(label, x, y, 26 if action else 18, DARK if action else GRAY)
-
-    pygame.draw.rect(found, BODY, (0, 16, W, H - 16), border_top_left_radius=14, border_top_right_radius=14,
-                     border_bottom_left_radius=60, border_bottom_right_radius=60)
-    pygame.draw.rect(found, EDGE, (0, 16, W, H - 16), 2, border_top_left_radius=14, border_top_right_radius=14,
-                     border_bottom_left_radius=60, border_bottom_right_radius=60)
-    for number, (name, x, y, size) in shape.items():
-        if number != STICK[which]:
-            button(number, name, x, y, size)
+    pygame.draw.rect(found, SHELL, BODY, **corners)
+    pygame.draw.rect(found, EDGE, BODY, 2, **corners)
+    for number, (at, label, size, printed) in SHAPES[which].items():
+        if number not in does:
+            continue
+        color = DOWN if input_active(stick, ["button", number]) else USED
+        name(does[number], label, at, size or 6)
+        if size:
+            pygame.draw.circle(found, color, at, size)
+        else:                                           # SL and SR, on the edge
+            pygame.draw.rect(found, color, (at[0] - 34, at[1] - 5, 68, 14), border_radius=6)
+        if printed:
+            image = fonts[22].render(printed, True, DARK)
+            found.blit(image, image.get_rect(center=at))
 
     # The stick. A custom one may have been set up while holding it another way.
-    name, x, y, size = shape[STICK[which]]
     pushes = {way: next((a for a, source in mapping.items() if source == standard[way]), None) for way in AROUND}
-    pygame.draw.circle(found, DARK, (x, y), size)
-    pygame.draw.circle(found, EDGE, (x, y), size, 2)
-    dx = input_active(stick, standard["right"]) - input_active(stick, standard["left"])
-    dy = input_active(stick, standard["down"]) - input_active(stick, standard["up"])
-    top = (x + dx * 9, y + dy * 9)
-    pressed = STICK[which] in does
-    pygame.draw.circle(found, DOWN if dx or dy else USED if pressed or any(pushes.values()) else GRAY, top, 21)
-    if all(action == way for way, action in pushes.items()):
-        write("MOVE", *top, 18, DARK)
-    else:
-        for way, action in pushes.items():
-            if action:
-                write(action.upper(), x + AROUND[way][0], y + AROUND[way][1], 18, LIGHT)
-    if pressed:
-        write(does[STICK[which]].upper(), x, y + size + 10, 18, LIGHT)
+    pressed = does.get(STICK[which])
+    if pressed or any(pushes.values()):
+        if all(action == way for way, action in pushes.items()):
+            name("move", (STICK_AT.x, BOTTOM), STICK_AT, STICK_SIZE)
+        else:
+            for way, action in pushes.items():
+                if action:
+                    name(action, STICK_AT + AROUND[way], STICK_AT, STICK_SIZE)
+        if pressed:
+            name(f"{pressed} (push in)", (120, BOTTOM), STICK_AT, STICK_SIZE)
+        push = pygame.Vector2(input_active(stick, standard["right"]) - input_active(stick, standard["left"]),
+                              input_active(stick, standard["down"]) - input_active(stick, standard["up"]))
+        pygame.draw.circle(found, DARK, STICK_AT, STICK_SIZE)
+        pygame.draw.circle(found, EDGE, STICK_AT, STICK_SIZE, 2)
+        lit = push or input_active(stick, ["button", STICK[which]])
+        pygame.draw.circle(found, DOWN if lit else USED, STICK_AT + push * 9, 20)
+    for image, box in names:
+        found.blit(image, box)
     return found
 
 

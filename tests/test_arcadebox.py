@@ -1140,7 +1140,8 @@ def test_a_picture_for_every_controller(app, stick, monkeypatch):
         assert plain.get_buffer().raw != joycon_picture.picture(s, built_in(s), app.fonts).get_buffer().raw, "lights up"
         s.buttons[2] = 0
         numbers = {source[1] for source in built_in(s).values() if source[0] == "button"}
-        assert numbers <= set(joycon_picture.SHAPES[joycon_picture.side(s)]) == set(range(11))
+        assert numbers <= set(joycon_picture.SHAPES[joycon_picture.side(s)])
+        assert {*joycon_picture.SHAPES[joycon_picture.side(s)], joycon_picture.STICK[joycon_picture.side(s)]} == set(range(11))
         # Every button and direction in a strange place still draws
         joycon_picture.picture(s, {a: ["button", i] for i, a in enumerate(ACTIONS + EXTRAS[:4])}, app.fonts)
     app.choose_setup()

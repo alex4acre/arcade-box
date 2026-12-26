@@ -1361,8 +1361,8 @@ class App:
             self.text("There are no custom buttons yet.", W // 2, 176, 26, TEXT, center=True)
             self.text("Press A to choose what every button does.", W // 2, 206, 22, DIM, center=True)
         elif standard:
-            self.screen.blit(joycon.picture(stick, mapping, self.fonts), ((W - joycon.W) // 2, 122))
-            self.text("Hold it sideways, with SL and SR on top.", W // 2, 284, 18, DIM, center=True)
+            self.screen.blit(joycon.picture(stick, mapping, self.fonts), ((W - joycon.W) // 2, 104))
+            self.text("Hold it sideways, with the stick on the left.", W // 2, 299, 18, DIM, center=True)
         else:
             for i, action in enumerate(a for a in ACTIONS + EXTRAS if a in mapping):
                 x, y = 130 + i // 6 * 220, 116 + i % 6 * 28
