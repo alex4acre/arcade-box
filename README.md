@@ -28,7 +28,7 @@ you you to run `./install.sh` in a terminal to finish.
 It also updates by itself: every few hours while it sleeps, and the first time it
 opens after the Pi starts, before anything else. So if a version ever won't open,
 turn the Pi off and on: once the fix is on GitHub, that installs it. Any button skips
-the look. For this, turn on **System > Sleep and start > Start when the Pi turns
+the look. For this, turn on **System > Sleep, TV and start > Start when the Pi turns
 on**. **System > Updates > Update automatically** turns both off.
 
 **System > Games > Other people's games** adds up to six more places to look: a GitHub
@@ -45,18 +45,28 @@ controller, use a keyboard to get there. After that, pressing a button on a
 paired controller reconnects it, also after the Pi restarts. The Pi can't wake a
 sleeping controller by itself. **System > Controllers > Remove a controller** unpairs one.
 
-**System > Sleep and start** turns the screen black after a while without a
+**System > Sleep, TV and start** turns the screen black after a while without a
 button, and lets Bluetooth controllers sleep too. Any button on a controller or
 the keyboard wakes it, though a Bluetooth controller needs a few seconds. The Pi
 and the TV stay on. During a game it does the
 same: the game freezes, and goes on where it was. MakeCode games then show their pause
-menu. Pygame games only sleep if they use `Controls`. With **Wake the TV too**,
-waking it also turns the TV on and to the Pi's input. So does the first button
-after the Pi starts. This needs HDMI-CEC, which is often off in the TV's own
-settings, and called Anynet+, SimpLink or Bravia Sync on some. **Wake the TV too >
-Test it** says what the TV answered, and `~/.local/share/arcade-box/logs/tv.log` has
-the details. If the TV turns on but doesn't go to the Pi, look for "1-touch play" in its
-CEC settings.
+menu. Pygame games only sleep if they use `Controls`.
+
+The TV settings there need HDMI-CEC, which is often off in the TV's own settings,
+and called Anynet+, SimpLink or Bravia Sync on some:
+
+- **Wake the TV too**: waking Arcade Box also turns the TV on and to the Pi's input. So does
+  the first button after the Pi starts. **Test it** says what the TV answered. If the TV
+  turns on but doesn't go to the Pi, look for "1-touch play" in its CEC settings.
+- **Turn the TV off too**: holding MENU to sleep, or **Sleep now**, also turns the TV off. Not
+  when Arcade Box falls asleep by itself, because someone may be watching something else.
+- **Sleep and wake with the TV**: it sleeps a minute after the TV is turned off or shows
+  something else, also during a game, and wakes when you pick its input with the TV's
+  remote. **What the TV said** shows what it knows. Not every TV says everything. Pressing buttons
+  keeps Arcade Box awake, whatever the TV says.
+
+The details are in `tv.log`, `tv-off.log` and `tv-heard.log` in
+`~/.local/share/arcade-box/logs/`.
 
 Joy-Cons work straight away, held sideways with SL and SR on top. A and B are
 the right and bottom buttons, X and Y the top and left ones, and the menu button

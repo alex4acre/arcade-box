@@ -26,6 +26,8 @@ SLEEP_TIMES = (5, 10, 15, 30, 60)   # minutes
 WAKING = (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.JOYBUTTONDOWN, pygame.JOYDEVICEADDED)
 TV_TEST_WAIT = 20       # seconds
 SOUND_REPAIRS = (20, 60, 240)      # seconds without the saved output, before trying to bring it back
+TV_AWAY = 60        # seconds after the TV went to something else
+TV_QUIET = 12       # seconds in which a TV that is turning off may say all kinds of things
 HOLD_TO_SLEEP = 3       # seconds with MENU down
 MAX_SOURCES = 6         # other people, as many as fit in the menu
 # For passwords, one page at a time
@@ -129,6 +131,12 @@ class App:
         self.auto_update = settings.get("auto_update") is not False     # see rescue.py
         self.tv_problem = ""    # from the last time
         self.tv_waking = None
+        self.tv_off = settings.get("tv_off") is not False
+        self.tv_off_problem = ""
+        self.tv = tv.Watcher()      # what the TV shows
+        self.tv.follow = settings.get("follow_tv") is not False
+        self.tv_quiet_until = 0
+        self.pressed_at = time.monotonic()
         self.someone_here = False   # has a button been pressed since the start?
         after = settings.get("sleep_after")
         self.sleep_after = after if after in SLEEP_TIMES else 15
@@ -217,6 +225,7 @@ class App:
         write_json(self.settings_file(), {"github_user": self.user, "sources": self.others, "sound": self.saved_sound,
                                           "sleep": self.sleep_on, "sleep_after": self.sleep_after,
                                           "music": self.music, "wake_tv": self.tv_on,
+                                          "tv_off": self.tv_off, "follow_tv": self.tv.follow,
                                           "auto_update": self.auto_update})
 
     def save_sound(self, result):
@@ -477,12 +486,12 @@ class App:
                 *self.bluetooth_rows(), ("Controller setup", "", self.choose_setup), *self.player_rows()]),
             "Sound": (found[0] if found else "", self.sound_rows()),
             "Updates": ("Ready" if self.update_ready else "", updates),
-            "Sleep and start": (f"Sleeps after {self.sleep_after} min" if self.sleep_on else "", [
+            "Sleep, TV and start": (f"Sleeps after {self.sleep_after} min" if self.sleep_on else "", [
                 ("Sleep mode", "On" if self.sleep_on else "Off", self.toggle_sleep),
                 ("Go to sleep after", f"{self.sleep_after} minutes", self.change_sleep) if self.sleep_on else
                 ("Go to sleep after", "Off", lambda: self.say("Turn on Sleep mode first."), DIM),
-                ("Sleep now", "", self.fall_asleep),
-                self.tv_row(),
+                ("Sleep now", "", self.sleep_now),
+                *self.tv_rows(),
                 ("Start when the Pi turns on", "On" if system.autostart_on() else "Off", self.toggle_autostart)]),
         }
 
@@ -513,13 +522,39 @@ class App:
         self.sleep_update_at = self.asleep + UPDATE_ASLEEP_AFTER
         self.say("")
         self.controls.wait_for_release()
-        self.disconnect = True
+        self.disconnect = self.tv.quiet = True
+
+    def sleep_now(self):
+        """Somebody chose to, so they see this screen, and the TV can go off as well."""
+        self.fall_asleep()
+        if not self.tv_off or not tv.devices() or self.tv.showing is False:
+            return
+
+        def work():
+            self.tv_off_problem = tv.turn_off()
+        self.tv_waking = None       # turn_off() ends that
+        self.tv_quiet_until = self.asleep + TV_QUIET
+        threading.Thread(target=work, daemon=True).start()
+
+    def tv_chose_us(self, since):
+        """Has somebody gone to the Pi's input with the TV's remote since then?"""
+        at = self.tv.selected_at
+        return self.tv.follow and at is not None and at > max(since, self.tv_quiet_until)
+
+    def tv_is_away(self, pressed_at):
+        """Is the TV off or on something else, and nobody playing?"""
+        self.tv.used(pressed_at)
+        away = self.tv.away_at
+        return bool(self.tv.follow and self.sleep_on and away is not None
+                    and time.monotonic() - max(away, pressed_at) >= TV_AWAY)
 
     def doze(self, events):
         settling = time.monotonic() < self.settled_at
         if any(e.type in WAKING and not (settling and e.type == pygame.JOYDEVICEADDED) for e in events) \
                 or any(self.controls.pressed(b) for b in ACTIONS + EXTRAS):
             return self.wake_up()
+        if self.tv_chose_us(self.asleep):
+            return self.wake_up(by_tv=True)
         holding = any(self.controls.held(b) for b in ACTIONS + EXTRAS)
         if self.disconnect and (not holding or time.monotonic() - self.asleep > 20):
             # Otherwise their batteries run down. A button connects them again, so not while one is still down.
@@ -531,10 +566,14 @@ class App:
         pygame.display.flip()
         self.clock.tick(8)
 
-    def wake_up(self):
+    def wake_up(self, by_tv=False):
         self.asleep, self.someone_here = None, True
+        self.active_at = self.pressed_at = time.monotonic()
+        self.tv.quiet = False
         self.expect_sound()
-        self.wake_tv()
+        if not by_tv:       # then it's on and shows this already
+            self.tv.forget()
+            self.wake_tv()
         self.controls.wait_for_release()    # this button was only for waking up
         update, self.sleep_update = self.sleep_update, None
         if update:
@@ -567,12 +606,15 @@ class App:
                 or any(self.controls.held(b) for b in ACTIONS + EXTRAS):
             self.active_at = now
         self.frame_at = now
+        if any(self.controls.held(b) for b in ACTIONS + EXTRAS if b != "menu"):
+            self.pressed_at = now
         # Not at the start itself: the Pi may restart at night, for an update or after a power cut.
         if not self.someone_here and (any(e.type in (pygame.KEYDOWN, pygame.JOYBUTTONDOWN) for e in events)
                                       or any(self.controls.held(b) for b in ACTIONS + EXTRAS)):
             self.someone_here = True
             self.wake_tv()
-        if self.sleep_on and now - self.active_at >= self.sleep_after * 60:
+        if self.sleep_on and now - self.active_at >= self.sleep_after * 60 \
+                or not self.job and self.tv_is_away(self.pressed_at):
             self.fall_asleep()
 
     def toggle_auto_update(self):
@@ -594,6 +636,35 @@ class App:
         self.save_settings()
         self.say("Waking the Pi also turns the TV on, if HDMI-CEC is on in the TV's settings. "
                  "Press A here again to test it." if self.tv_on else "The TV is left alone.", GOOD)
+
+    def toggle_tv_off(self):
+        self.tv_off, self.tv_off_problem = not self.tv_off, ""
+        self.save_settings()
+        self.say("Holding MENU to sleep, or Sleep now, also turns the TV off." if self.tv_off else
+                 "The TV stays on when you put Arcade Box to sleep.", GOOD)
+
+    def toggle_follow(self):
+        self.tv.follow = not self.tv.follow
+        self.tv.forget()
+        self.save_settings()
+        self.say("It sleeps a minute after the TV is off or shows something else, and wakes up when you pick "
+                 "its input." if self.tv.follow else "It doesn't matter what the TV shows.", GOOD)
+
+    def tv_said(self):
+        self.open_dialog("What the TV said, newest first", [
+            (f"{at}  {text}", lambda: None) for at, text in self.tv.heard[:5]] + [("Close", lambda: None)])
+        self.say("" if self.tv.heard else "Nothing yet. Pick another input on the TV and come back.")
+
+    def tv_rows(self):
+        if not tv.devices():
+            return [self.tv_row()]
+        rows = [self.tv_row(),
+                ("Turn the TV off too", "Didn't work" if self.tv_off_problem else "On" if self.tv_off else "Off",
+                 self.toggle_tv_off),
+                ("Sleep and wake with the TV", "On" if self.tv.follow else "Off", self.toggle_follow)]
+        if self.tv.follow:
+            rows.append(("What the TV said", "", self.tv_said))
+        return rows
 
     def tv_row(self):
         if not tv.devices():
@@ -934,6 +1005,7 @@ class App:
             else:       # controllers may have come or gone, and buttons may still be down
                 pygame.event.get()
                 self.controls = Controls(controls_file(), escape_quits=False)
+            self.pressed_at = time.monotonic()
             self.controls.wait_for_release()    # MENU may still be down from leaving the game
         if error:
             self.say(f"{game.manifest.name} stopped: {error}", BAD)
@@ -942,18 +1014,27 @@ class App:
     def sleep_in_game(self, running):
         """After a while without buttons, freeze the game behind a black screen. It goes on where it was."""
         if self.nap:
-            if self.nap.poll() is not None:
-                self.nap = None
+            by_tv = self.tv_chose_us(self.nap_at)
+            if by_tv or self.nap.poll() is not None:
+                self.nap.kill()
+                self.nap.wait()
+                self.nap, self.tv.quiet = None, False
                 running.thaw()
-                self.wake_tv()
+                if not by_tv:
+                    self.tv.forget()
+                    self.wake_tv()
                 self.expect_sound()
-        elif self.sleep_on and pygame.display.get_init() and running.idle() >= self.sleep_after * 60:
+            return
+        idle = running.idle()       # 0 if the game doesn't tell, and then it's never put to sleep
+        if self.sleep_on and pygame.display.get_init() and (
+                idle >= self.sleep_after * 60 or idle and self.tv_is_away(time.monotonic() - idle)):
             try:
                 self.nap = subprocess.Popen([sys.executable, "-m", "arcadebox.blackout"], cwd=APP_DIR, env={
                     **os.environ, "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS": "1"})
             except OSError:
                 return
             running.freeze()
+            self.nap_at, self.tv.quiet = time.monotonic(), True
             threading.Thread(target=bluetooth.disconnect_controllers, daemon=True).start()
 
     def open_dialog(self, title, options):
@@ -1347,7 +1428,7 @@ class App:
             self.switch_screen()
         elif held >= HOLD_TO_SLEEP:
             self.menu_since = None
-            self.fall_asleep()
+            self.sleep_now()
         elif held > 0.6:
             self.say(f"Keep holding to sleep... {int(HOLD_TO_SLEEP - held) + 1}")
 
@@ -1445,6 +1526,7 @@ class App:
         self.clock.tick(30)
 
     def run(self):
+        self.tv.start()
         if self.user and not self.asleep:
             self.refresh()
         while self.running:

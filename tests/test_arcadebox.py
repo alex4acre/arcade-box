@@ -1346,6 +1346,182 @@ def test_tv_setting(app, stick, monkeypatch):
     assert not app.asleep and len(woken) == 3
 
 
+def test_turn_the_tv_off(monkeypatch, tmp_path, home):
+    monkeypatch.setattr(tv, "_off_at", None)
+    fake = FakeTV(monkeypatch, tmp_path, wakes_on="04")
+    fake.power, real = 0, fake.ioctl
+
+    def ioctl(fd, request, data, change):
+        real(fd, request, data, change)
+        if request == tv.TRANSMIT and fake.sent and fake.sent[-1] == "4036" and fake.obeys:
+            fake.power = 1
+    monkeypatch.setattr(tv.fcntl, "ioctl", ioctl)
+    fake.obeys = True
+    assert tv.turn_off() == "" and fake.sent == ["4036"] and fake.power == 1
+    assert tv.wake() == "" and fake.power == 0
+    fake.obeys, fake.sent = False, []
+    assert "stayed on" in tv.turn_off() and fake.sent == ["4036"] * 3
+    assert "TV is on" in (home / "logs" / "tv-off.log").read_text()
+
+    # Putting it to sleep while it's still turning on. The newest wish counts
+    fake.power, fake.wakes_on, fake.sent, off = 1, "never", [], []
+
+    def sleep(seconds):
+        if seconds == tv.PAUSE and not off:
+            off.append(tv._wish())
+    monkeypatch.setattr(tv.time, "sleep", sleep)
+    monkeypatch.setattr(tv, "_off_at", None)
+    assert tv.wake() == "" and fake.sent == ["4004", "4f822000"]
+
+
+def test_hear_the_tv(monkeypatch, tmp_path, home):
+    here, now = 0x2000, [100.0]
+    monkeypatch.setattr(tv, "time", SimpleNamespace(monotonic=lambda: now[0], strftime=time.strftime))
+    watcher = tv.Watcher()
+
+    def hear(message, here=here):
+        return watcher.hear(bytes.fromhex(message), here)
+    assert hear("0f8020001000") is None and watcher.showing is False and watcher.away_at == 100
+    now[0] += 5
+    hear("0f820000")
+    assert watcher.away_at == 100 and watcher.selected_at is None
+    watcher.used(105)
+    assert watcher.showing is False, "only putting the controller down"
+    watcher.used(120)
+    assert watcher.showing is None and watcher.away_at is None
+    assert hear("0f862000") == (15, 0x82, 0x20, 0x00) and watcher.showing and watcher.selected_at == 105
+    hear("0f36")
+    assert watcher.showing is False and watcher.power == tv.OFF
+    hear("0f8010002000")
+    assert watcher.showing
+    hear("4f36")
+    assert watcher.showing, "another box turned off, not the TV"
+    hear("0f8010002000", here=0x2100)
+    assert watcher.showing is None, "a box between the TV and the Pi"
+    assert hear("0f") is None and hear("0f82") is None and hear("04448d"[:4]) is None
+    assert hear("048f") == (0, 0x90, 0) and hear("0483aa") == (0, 0, 0x83, 0)
+    assert "Shows something else (HDMI 1)" in (home / "logs" / "tv-heard.log").read_text()
+
+    # The whole loop, with a TV that says nothing about being turned off
+    monkeypatch.undo()
+    monkeypatch.setenv("ARCADE_BOX_HOME", str(home))
+    fake, watcher = FakeTV(monkeypatch, tmp_path, wakes_on="04"), tv.Watcher()
+    watcher.ASK_EVERY = 0
+    fake.power, real, inbox, modes = 0, fake.ioctl, [bytes.fromhex("0f862000")], []
+
+    def ioctl(fd, request, data, change):
+        if request == tv.S_MODE:
+            modes.append(data[0])
+        elif request == tv.RECEIVE:
+            message = inbox.pop()
+            data[16], data[32:32 + len(message)] = len(message), message
+        else:
+            real(fd, request, data, change)
+
+    def wait(*args):
+        if inbox:
+            return [1], [], []
+        if watcher.away_at is not None:
+            watcher.follow = False
+        fake.power = 1
+        return [], [], []
+    monkeypatch.setattr(tv.fcntl, "ioctl", ioctl)
+    monkeypatch.setattr(tv.select, "select", wait)
+    fd = tv.os.open(tmp_path / "cec0", tv.os.O_RDWR)
+    watcher._listen(fd)
+    tv.os.close(fd)
+    assert modes == [0x11] and fake.sent == ["4f822000"] and watcher.selected_at
+    assert [text for _, text in watcher.heard] == ["Turned off", "Shows Arcade Box"]
+
+
+def test_sleep_and_wake_with_the_tv(app, stick, monkeypatch):
+    did = []
+    monkeypatch.setattr(tv, "devices", lambda: ["/dev/cec0"])
+    monkeypatch.setattr(tv, "wake", lambda: did.append("on") or "")
+    monkeypatch.setattr(tv, "turn_off", lambda: did.append("off") or "")
+    app.someone_here = True
+
+    def away(seconds):
+        app.tv._shows(False)
+        app.tv.away_at -= seconds
+        app.pressed_at = app.tv.away_at - 5
+    away(app_module.TV_AWAY - 5)
+    app.frame()
+    assert not app.asleep
+    away(app_module.TV_AWAY + 1)
+    app.frame()
+    assert app.asleep and not did, "whatever they're watching stays on"
+    app.frame()
+    assert app.asleep
+    app.tv._shows(True)
+    app.frame()
+    assert not app.asleep and not did, "the TV shows it already"
+
+    # Somebody plays, so the TV must have forgotten to say something
+    away(app_module.TV_AWAY + 1)
+    press(app, stick, 13)
+    assert not app.asleep and app.tv.showing is None
+
+    # Chosen by hand, so the TV goes off. What it says while it does that isn't somebody choosing the Pi
+    open_row(app, stick, "Sleep now")
+    app.tv._shows(True)
+    app.frame()
+    time.sleep(0.05)
+    assert app.asleep and did == ["off"]
+    app.tv_quiet_until = 0
+    app.frame()
+    assert not app.asleep and did == ["off"]
+    app.tv._shows(False)
+    app.sleep_now()
+    time.sleep(0.05)
+    assert did == ["off"], "not while they watch something else"
+    app.asleep = None
+    app.tv.forget()
+    app.frame()
+    app.tv._note("Shows something else")
+    open_row(app, stick, "What the TV said")
+    assert "Shows something else" in app.dialog[1][0][0]
+    press(app, stick, 0)
+
+    open_row(app, stick, "Turn the TV off too")
+    open_row(app, stick, "Sleep and wake with the TV")
+    app.sleep_now()
+    time.sleep(0.05)
+    app.asleep = None
+    away(app_module.TV_AWAY + 1)
+    app.frame()
+    assert did == ["off"] and not app.asleep
+    again = App(windowed=True)
+    assert not again.tv_off and not again.tv.follow
+
+
+def test_the_tv_puts_a_game_to_sleep(app, monkeypatch):
+    did, naps = [], []
+
+    class Nap:
+        def __init__(self, *a, **k):
+            naps.append(self)
+        poll = wait = lambda self: None
+        kill = lambda self: did.append("kill")
+    running = SimpleNamespace(idle=lambda: idle[0], freeze=lambda: did.append("freeze"), thaw=lambda: did.append("thaw"))
+    monkeypatch.setattr(app_module.subprocess, "Popen", Nap)
+    monkeypatch.setattr(app, "wake_tv", lambda: did.append("tv"))
+    app.tv._shows(False)
+    app.tv.away_at -= 100
+    idle = [0]
+    app.sleep_in_game(running)
+    assert not naps, "it doesn't tell if somebody is playing"
+    idle[0] = 90
+    app.tv._shows(False)
+    app.tv.away_at = time.monotonic() - 95
+    app.sleep_in_game(running)      # pressed 5 seconds after the TV changed, so still the same person
+    app.sleep_in_game(running)
+    assert did == ["freeze"] and app.nap
+    app.tv._shows(True)
+    app.sleep_in_game(running)
+    assert did == ["freeze", "kill", "thaw"] and not app.nap
+
+
 def test_sleep_in_a_game(app, monkeypatch, tmp_path):
     """It's frozen behind a black screen, and goes on when that ends."""
     ticks = tmp_path / "ticks"
