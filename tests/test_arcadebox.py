@@ -16,11 +16,12 @@ import pytest
 
 from arcadebox import app as app_module
 from arcadebox import bluetooth, github, library, rescue, sound, system, tv
+from arcadebox import joycon as joycon_picture
 from arcadebox.app import App
 from arcadebox.paths import controls_file
 from arcadebox.platforms import PLATFORMS
 from arcadebox.play import play
-from arcadebox.sdk.arcade_input import Controls
+from arcadebox.sdk.arcade_input import ACTIONS, EXTRAS, Controls, built_in
 
 GOOD = {"name": "Good Game", "type": "pygame"}
 
@@ -1082,22 +1083,78 @@ def test_joycons_are_sideways(monkeypatch, side, pushes, a, b):
     assert controls.knows(stick) and controls.has("x") and controls.has("r")
 
 
-def test_back_to_the_standard_joycon(app, monkeypatch):
-    stick = joycon("left")
+def test_look_at_the_buttons(app, monkeypatch):
+    """Standard and custom next to each other, and going back keeps the custom ones."""
+    stick, guid = joycon("left"), JOYCONS["left"]
     monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: [stick])
-    mappings = json.loads(controls_file().read_text())
-    controls_file().write_text(json.dumps({**mappings, JOYCONS["left"]: {"a": ["button", 0]}, "player1": "me"}))
+    before = json.loads(controls_file().read_text())
+    custom = {"a": ["button", 9], "b": ["button", 8], "up": ["axis", 1, 1], "menu": ["button", 0]}
+    controls_file().write_text(json.dumps({**before, guid: custom, "player1": "me"}))
+    app.controls.reload()
+
+    def push_right():
+        stick.axes = [0.0, 1.0]
+        app.frame()
+        stick.axes = [0.0, 0.0]
+        app.frame()
+
+    def on_disk():
+        return json.loads(controls_file().read_text())
+    app.controls.update([])
+    app.choose_setup()
+    assert app.view_custom and app.viewed()[2] == custom
+    app.view_custom = False
+    press(app, stick, 9)                # A, the custom way
+    assert not app.viewing and guid not in on_disk() and on_disk()["saved"] == {guid: custom}
+    assert app.controls.mapping_for(stick)["a"] == ["button", 8] and on_disk()["player1"] == "me"
+
+    app.choose_setup()
+    assert not app.view_custom
+    push_right()
+    assert app.view_custom
+    press(app, stick, 8)                # A, the standard way
+    assert app.dialog[1][0][0] == "Use these"
+    press(app, stick, 8)
+    assert on_disk()[guid] == custom and not on_disk()["saved"] and not app.viewing
+
+    # Never set up: A goes to choosing them, and then the picture shows how it turned out
+    controls_file().write_text(json.dumps(before))
     app.controls.reload()
     app.choose_setup()
-    label, action = app.dialog[1][0]
-    assert label.startswith("Standard")
-    action()
-    assert json.loads(controls_file().read_text()) == {**mappings, "player1": "me"}
-    assert app.controls.mapping_for(stick)["a"] == ["button", 8]
+    push_right()
     setups = []
-    app.setup_controller = lambda: setups.append(1)
+    monkeypatch.setattr(app, "setup_controller", setups.append)
+    press(app, stick, 8)
+    assert setups == [stick] and app.viewing and app.view_custom
+    press(app, stick, 9)                # B
+    assert not app.viewing
+
+
+def test_a_picture_for_every_controller(app, stick, monkeypatch):
+    left, right = joycon("left"), joycon("right")
+    monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: [left, right, stick])
+    app.controls.reload()
+    for s in (left, right):
+        plain = joycon_picture.picture(s, built_in(s), app.fonts)
+        s.buttons[2] = 1
+        assert plain.get_buffer().raw != joycon_picture.picture(s, built_in(s), app.fonts).get_buffer().raw, "lights up"
+        s.buttons[2] = 0
+        numbers = {source[1] for source in built_in(s).values() if source[0] == "button"}
+        assert numbers <= set(joycon_picture.SHAPES[joycon_picture.side(s)]) == set(range(11))
+        # Every button and direction in a strange place still draws
+        joycon_picture.picture(s, {a: ["button", i] for i, a in enumerate(ACTIONS + EXTRAS[:4])}, app.fonts)
     app.choose_setup()
-    assert setups, "nothing to put back, so straight to setup"
+    seen = []
+    for _ in range(3):
+        seen.append(app.viewing)
+        app.frame()
+        press(app, stick, 11)           # down: the next controller
+    assert seen == [JOYCONS["left"], JOYCONS["right"], "joycon"] and app.viewing == seen[0]
+    assert [joycon_picture.describe(s) for s in (["axis", 1, -1], ["axis", 0, 1], ["hat", 0, 1, 1], ["hat", 0, 0, -1],
+            ["button", 2], ["axis", 5, 1])] == ["stick 1 up", "stick 1 right", "d-pad up", "d-pad left", "button 3", "axis 6"]
+    app.viewing = "gone"
+    app.frame()
+    assert not app.viewing
 
 
 def test_connected_means_it_has_buttons(monkeypatch, tmp_path):

@@ -8,11 +8,11 @@ import time
 
 import pygame
 
-from . import bigfoot, bluetooth, github, icons, library, music, shelves, sound, system, tv
+from . import bigfoot, bluetooth, github, icons, joycon, library, music, shelves, sound, system, tv
 from .paths import APP_DIR, controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
-from .sdk.arcade_input import ACTIONS, EXTRAS, Controls, built_in, load_mappings
+from .sdk.arcade_input import ACTIONS, EXTRAS, Controls, built_in, input_active, load_mappings
 
 W, H = 640, 360
 BG, PANEL, LINE = (18, 22, 40), (30, 36, 62), (58, 68, 108)
@@ -136,6 +136,8 @@ class App:
         self.tv = tv.Watcher()      # what the TV shows
         self.tv.follow = settings.get("follow_tv") is not False
         self.tv_quiet_until = 0
+        self.viewing = None         # whose buttons Controller setup shows
+        self.view_custom = False
         self.pressed_at = time.monotonic()
         self.someone_here = False   # has a button been pressed since the start?
         after = settings.get("sleep_after")
@@ -326,6 +328,8 @@ class App:
         self.screen.fill(BG)
         if self.typing is not None:
             self.draw_typing()
+        elif self.viewing:
+            self.draw_mapping()
         else:
             if self.in_system:
                 self.draw_system()
@@ -363,6 +367,13 @@ class App:
             return "Type, or pick letters with A.   B: delete a letter   Esc: cancel"
         if self.dialog:
             return "Up/Down: choose   A: OK   B: cancel"
+        if self.viewing:
+            stick, standard, custom = self.viewed()
+            more = len({s.get_guid() for s in self.controls.sticks}) > 1
+            return (("Left/Right: standard or custom   " if standard else "")
+                    + ("Up/Down: other controller   " if more else "")
+                    + ("A: use this" if not self.view_custom else "A: use or change" if custom else "A: choose buttons")
+                    + "   B: back")
         if self.in_system:
             return "Up/Down: choose   A: OK   " + ("B: back   " if self.category else "") + "MENU: games"
         updown = "Up/Down: whose games   " if len(self.shelves) > 1 else ""
@@ -1274,20 +1285,90 @@ class App:
         pygame.display.flip()
 
     def choose_setup(self):
-        """Offer the way back to the built-in buttons, if there is one."""
-        changed = [s.get_guid() for s in self.controls.sticks if built_in(s) and s.get_guid() in self.controls.mappings]
-        if not changed:
-            return self.setup_controller()
+        """Show what the buttons of the controller that chose this do."""
+        sticks = self.controls.sticks
+        stick = next((s for s in sticks if "a" in self.controls._stick_held(s)), sticks[0] if sticks else None)
+        if not stick:
+            return self.setup_controller()      # says what to do
+        self.say("")
+        self.look_at_mapping(stick)
 
-        def standard():
-            mappings = {k: v for k, v in load_mappings(controls_file()).items() if k not in changed}
-            write_json(controls_file(), mappings)
-            self.end_setup([], "Joy-Cons are back to the standard sideways buttons.", GOOD)
+    def look_at_mapping(self, stick):
+        self.viewing = stick.get_guid()
+        self.view_custom = self.viewing in self.controls.mappings or not built_in(stick)
 
-        self.open_dialog("Controller setup", [
-            ("Standard Joy-Con, sideways", standard),
-            ("Choose every button", self.setup_controller),
-            ("Cancel", lambda: None)])
+    def viewed(self):
+        """(controller, its own standard buttons, the custom ones), as far as they are there."""
+        stick = next((s for s in self.controls.sticks if s.get_guid() == self.viewing), None)
+        if not stick:
+            return None, None, None
+        mappings = self.controls.mappings
+        return stick, built_in(stick), mappings.get(self.viewing) or mappings.get("saved", {}).get(self.viewing)
+
+    def use_mapping(self, custom):
+        """Change between standard and custom. The custom buttons are kept."""
+        mappings = load_mappings(controls_file())
+        saved = mappings.setdefault("saved", {})
+        if custom and self.viewing in saved:
+            mappings[self.viewing] = saved.pop(self.viewing)
+        elif not custom and self.viewing in mappings:
+            saved[self.viewing] = mappings.pop(self.viewing)
+        write_json(controls_file(), mappings)
+        self.viewing = None
+        self.end_setup([], f"The {'custom' if custom else 'standard'} buttons are in use.", GOOD)
+        self.controls.wait_for_release()
+
+    def handle_mapping(self, x, y, a, b):
+        stick, standard, custom = self.viewed()
+        if not stick or b or self.controls.pressed("menu"):
+            self.viewing = None
+            return self.say("" if stick else "That controller is gone.")
+        kinds = list(dict.fromkeys(s.get_guid() for s in self.controls.sticks))
+        if y and len(kinds) > 1:
+            guid = kinds[(kinds.index(self.viewing) + y) % len(kinds)]
+            return self.look_at_mapping(next(s for s in self.controls.sticks if s.get_guid() == guid))
+        if x and standard:
+            self.view_custom = not self.view_custom
+        elif a and not self.view_custom:
+            self.use_mapping(False)
+        elif a and custom:
+            self.open_dialog("Custom buttons", [
+                ("Use these", lambda: self.use_mapping(True)),
+                ("Choose every button again", self.setup_viewed), ("Cancel", lambda: None)])
+        elif a:
+            self.setup_viewed()
+
+    def setup_viewed(self):
+        """Afterwards the picture shows how it turned out."""
+        self.setup_controller(self.viewed()[0])
+        self.view_custom = True
+
+    def draw_mapping(self):
+        stick, standard, custom = self.viewed()
+        self.text("Controller setup", 20, 16, 34, ACCENT)
+        if not stick:
+            return
+        self.text(stick.get_name(), 20, 50, 18, DIM, W - 40)
+        in_use = self.viewing in self.controls.mappings
+        tabs = [("Standard", False), ("Custom", True)] if standard else [("Your buttons", True)]
+        for i, (name, is_custom) in enumerate(tabs):
+            x = W // 2 + (i * 2 - len(tabs) + 1) * 100
+            chosen = is_custom == self.view_custom
+            pygame.draw.rect(self.screen, ACCENT if chosen else PANEL, (x - 94, 72, 188, 28), border_radius=8)
+            self.text(name + ("  (in use)" if is_custom == in_use else ""), x, 78, 22, BG if chosen else DIM, center=True)
+        mapping = custom if self.view_custom else standard
+        if not mapping:
+            self.text("There are no custom buttons yet.", W // 2, 176, 26, TEXT, center=True)
+            self.text("Press A to choose what every button does.", W // 2, 206, 22, DIM, center=True)
+        elif standard:
+            self.screen.blit(joycon.picture(stick, mapping, self.fonts), ((W - joycon.W) // 2, 122))
+            self.text("Hold it sideways, with SL and SR on top.", W // 2, 284, 18, DIM, center=True)
+        else:
+            for i, action in enumerate(a for a in ACTIONS + EXTRAS if a in mapping):
+                x, y = 130 + i // 6 * 220, 116 + i % 6 * 28
+                color = GOOD if input_active(stick, mapping[action]) else TEXT
+                self.text(action.upper(), x, y, 22, color)
+                self.text(joycon.describe(mapping[action]), x + 72, y, 22, DIM if color == TEXT else GOOD)
 
     def setup_controller(self, stick=None):
         """Ask for each control in turn, and remember the answers."""
@@ -1329,6 +1410,7 @@ class App:
                 self.clock.tick(30)
         mappings = load_mappings(controls_file())
         mappings[chosen.get_guid()] = mapping
+        mappings.get("saved", {}).pop(chosen.get_guid(), None)
         write_json(controls_file(), mappings)
         self.end_setup([], "Controller ready!", GOOD)
 
@@ -1402,6 +1484,8 @@ class App:
             if a and not b:
                 options[self.dialog_row][1]()
             return
+        if self.viewing:
+            return self.handle_mapping(x, y, a, b)
         if self.controls.pressed("menu"):
             if self.in_system:
                 return self.switch_screen()

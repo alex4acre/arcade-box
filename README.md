@@ -72,8 +72,9 @@ Joy-Cons work straight away, held sideways with SL and SR on top. A and B are
 the right and bottom buttons, X and Y the top and left ones, and the menu button
 is **-** or **+**. The first time you press a button on any other controller,
 Arcade Box asks you to press each control once. Hold the controller the way you'll play. You can redo
-this in **System > Controllers > Controller setup**, which also puts a Joy-Con back to
-the standard buttons.
+this in **System > Controllers > Controller setup**. For a Joy-Con it shows a picture of what every
+button does, with the standard buttons and your own next to each other. Left and Right switch
+between them, A uses the one you see, and your own are kept if you go back to standard.
 
 **System > Sound > Sound comes out of** picks the TV or the headphone jack, and plays
 three notes so you know it works. Your choice is saved: if the TV was
