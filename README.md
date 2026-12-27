@@ -91,6 +91,11 @@ Box asks for it each time you change this, passes it to `sudo` and forgets it.
 Turn the Pi off with **System > Shut down** rather than pulling the plug, in case
 it's in the middle of an update. The same menu can restart it.
 
+**System > This Pi** shows how long it has been on, the space left for games, whether the power
+supply is strong enough, and the temperature, processor use and free memory of the last half
+hour. At 80 degrees the Pi slows itself down. Below that is how full the controllers'
+batteries are, if they say so. A Joy-Con only knows five steps, not a percentage.
+
 ## Controls
 
 | | Keyboard | Controller |

@@ -8,7 +8,7 @@ import time
 
 import pygame
 
-from . import bigfoot, bluetooth, github, icons, joycon, library, music, shelves, sound, system, tv
+from . import bigfoot, bluetooth, github, health, icons, joycon, library, music, shelves, sound, system, tv
 from .paths import APP_DIR, controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
@@ -20,7 +20,7 @@ TEXT, DIM, ACCENT, GOOD, BAD = (240, 240, 232), (160, 168, 196), (255, 200, 64),
 CHECK_EVERY = 6 * 60 * 60     # seconds between looks for a new Arcade Box
 UPDATE_ASLEEP_AFTER, UPDATE_ASLEEP_EVERY = 60, 3 * 60 * 60    # and the same while asleep
 CHECK_GAMES_EVERY = 60 * 60   # and for new versions of the games
-ROWS, ROW_H, LIST_TOP = 7, 34, 62
+ROWS, ROW_H, LIST_TOP = 8, 30, 60
 LETTERS = ["abcdefghij", "klmnopqrst", "uvwxyz-", "0123456789"]
 SLEEP_TIMES = (5, 10, 15, 30, 60)   # minutes
 WAKING = (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.JOYBUTTONDOWN, pygame.JOYDEVICEADDED)
@@ -136,6 +136,8 @@ class App:
         self.tv = tv.Watcher()      # what the TV shows
         self.tv.follow = settings.get("follow_tv") is not False
         self.tv_quiet_until = 0
+        self.health = health.Monitor()
+        self.show_health = False
         self.viewing = None         # whose buttons Controller setup shows
         self.view_custom = False
         self.pressed_at = time.monotonic()
@@ -330,6 +332,8 @@ class App:
             self.draw_typing()
         elif self.viewing:
             self.draw_mapping()
+        elif self.show_health:
+            self.draw_health()
         else:
             if self.in_system:
                 self.draw_system()
@@ -367,6 +371,8 @@ class App:
             return "Type, or pick letters with A.   B: delete a letter   Esc: cancel"
         if self.dialog:
             return "Up/Down: choose   A: OK   B: cancel"
+        if self.show_health:
+            return "B: back"
         if self.viewing:
             stick, standard, custom = self.viewed()
             more = len({s.get_guid() for s in self.controls.sticks}) > 1
@@ -388,9 +394,9 @@ class App:
             if i == row:
                 pygame.draw.rect(self.screen, LINE, (12, y, width, ROW_H - 4), border_radius=6)
             note_width = self.fonts[18].size(note)[0] if note else 0
-            self.text(label, 22, y + 6, 26, shade[0] if shade else TEXT, width - note_width - 34)
+            self.text(label, 22, y + 4, 26, shade[0] if shade else TEXT, width - note_width - 34)
             if note:
-                self.text(note, 12 + width - note_width - 8, y + 9, 18, color)
+                self.text(note, 12 + width - note_width - 8, y + 7, 18, color)
         if top:
             self.text("^", 12 + width // 2, LIST_TOP - 12, 18, DIM, center=True)
         if top + ROWS < len(rows):
@@ -473,6 +479,7 @@ class App:
         return [
             *((name, f"{note}  >".strip(), lambda n=name: self.open_category(n))
               for name, (note, _) in self.categories().items()),
+            ("This Pi", f"{self.health_note()}  >".strip(), self.open_health),
             ("Exit to desktop", "", self.close),
             ("Shut down", "", self.choose_power),
         ]
@@ -494,7 +501,9 @@ class App:
                 ("GitHub name", self.user or "not set", self.edit_name),
                 ("Other people's games", str(len(self.others) or "None"), self.choose_sources)]),
             "Controllers": (f"{playing or 'None'} connected", [
-                *self.bluetooth_rows(), ("Controller setup", "", self.choose_setup), *self.player_rows()]),
+                *self.bluetooth_rows(), ("Controller setup", "", self.choose_setup), *self.player_rows(),
+                *((self.battery_name(b), "Charging" if b.charging else f"Battery: {health.WORDS[b.level].lower()}",
+                   self.open_health) for b in self.health.batteries)]),
             "Sound": (found[0] if found else "", self.sound_rows()),
             "Updates": ("Ready" if self.update_ready else "", updates),
             "Sleep, TV and start": (f"Sleeps after {self.sleep_after} min" if self.sleep_on else "", [
@@ -843,6 +852,71 @@ class App:
         self.text("System", 20, 16, 34, ACCENT)
         self.draw_list([(label, note, *(shade * 2 or (ACCENT, TEXT)))
                         for label, note, _, *shade in self.system_rows()], 616)
+
+    # --- how the Pi is doing -----------------------------------------------
+
+    def health_note(self):
+        degrees = self.health.latest("temperature")
+        weak = health.power()
+        return weak[0] if weak and weak[1] else f"{degrees:.0f}\u00b0C" if degrees is not None else ""
+
+    def open_health(self):
+        self.say("")
+        self.health.look()
+        self.show_health = True
+
+    def battery_name(self, battery):
+        """With the player, if it can only be one."""
+        def product(stick):
+            guid = stick.get_guid()
+            return guid[18:20] + guid[16:18]        # it's stored back to front
+        same = [i for i, p in enumerate(self.controls.players) if p.connected and product(p.stick) == battery.product]
+        return battery.name + (f" (player {same[0] + 1})" if len(same) == 1 else "")
+
+    def draw_health(self):
+        self.text("This Pi", 20, 16, 34, ACCENT)
+        free, weak = health.storage(), health.power()
+        x = 20
+        for fact, color in ((f"On for {health.time_on()}" if health.time_on() else "", TEXT),
+                            (f"{free:.0f} GB free for games" if free is not None else "", TEXT),
+                            ("" if weak is None else weak[0] or "Power supply is good", BAD if weak and weak[1] else TEXT)):
+            if fact:
+                self.text(fact, x, 52, 22, color)
+                x += self.fonts[22].size(fact)[0] + 24
+
+        ram, now = health.memory(), time.monotonic()
+        degrees = self.health.latest("temperature")
+        how = "" if degrees is None else "too hot" if degrees >= health.HOT else "warm" if degrees >= health.WARM else "fine"
+        for i, (title, what, low, high, unit, more, limit) in enumerate((
+                ("Temperature", "temperature", 30, 90, "\u00b0C", how, health.HOT),
+                ("Processor use", "busy", 0, 100, "%", "", None),
+                ("Free memory", "free", 0, 100, "%", f"{ram[0]:.0f} of {ram[1]:.0f} MB" if ram else "", None))):
+            x, width = 20 + i * 206, 188
+            value = self.health.latest(what)
+            pygame.draw.rect(self.screen, PANEL, (x - 8, 80, width + 16, 146), border_radius=8)
+            self.text(title, x, 88, 18, DIM)
+            shown = f"{value:.0f}{unit}" if value is not None else "Not known"
+            self.text(shown, x, 104, 26, TEXT)
+            self.text(more, x + self.fonts[26].size(shown)[0] + 8, 110, 18, BAD if more == "too hot" else DIM)
+            points = [(s.at, getattr(s, what)) for s in self.health.samples if now - s.at < health.KEEP]
+            self.screen.blit(health.plot((width - 26, 70), points, low, high, now, limit), (x, 132))
+            self.text(str(high), x + width - 22, 128, 18, DIM)
+            self.text(str(low), x + width - 22, 194, 18, DIM)
+            self.text("30 min ago", x, 208, 18, DIM)
+            self.text("now", x + width - 50, 208, 18, DIM)
+
+        self.text("Controller batteries", 20, 236, 18, DIM)
+        if not self.health.batteries:
+            self.text("No connected controller says how full it is.", 20, 256, 22, TEXT)
+        for i, battery in enumerate(self.health.batteries[:4]):
+            x, y = 20 + i % 2 * 309, 256 + i // 2 * 28
+            color = BAD if battery.level < 2 else GOOD
+            pygame.draw.rect(self.screen, DIM, (x, y, 40, 18), 2, border_radius=4)
+            pygame.draw.rect(self.screen, DIM, (x + 40, y + 5, 3, 8))
+            for n in range(battery.level):
+                pygame.draw.rect(self.screen, color, (x + 4 + n * 8, y + 4, 7, 10))
+            word = "Charging" if battery.charging else health.WORDS[battery.level]
+            self.text(f"{self.battery_name(battery)}: {word}", x + 52, y + 1, 22, TEXT, 250)
 
     def draw_dialog(self):
         title, options = self.dialog
@@ -1484,6 +1558,10 @@ class App:
             if a and not b:
                 options[self.dialog_row][1]()
             return
+        if self.show_health:
+            if a or b or self.controls.pressed("menu"):
+                self.show_health = False
+            return
         if self.viewing:
             return self.handle_mapping(x, y, a, b)
         if self.controls.pressed("menu"):
@@ -1611,6 +1689,7 @@ class App:
 
     def run(self):
         self.tv.start()
+        self.health.start()
         if self.user and not self.asleep:
             self.refresh()
         while self.running:

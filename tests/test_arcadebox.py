@@ -15,7 +15,7 @@ import pygame
 import pytest
 
 from arcadebox import app as app_module
-from arcadebox import bluetooth, github, library, rescue, sound, system, tv
+from arcadebox import bluetooth, github, health, library, rescue, sound, system, tv
 from arcadebox import joycon as joycon_picture
 from arcadebox.app import App
 from arcadebox.paths import controls_file
@@ -462,7 +462,7 @@ def test_whole_trip_with_only_a_controller(app, stick, monkeypatch):
     assert app.games == [] and len(app.shelf.entries) == 1
     press(app, stick, 2)            # MENU: System
     assert app.in_system
-    for _ in range(5):
+    for _ in range(6):
         press(app, stick, 11)
     press(app, stick, 0)            # exit
     assert not app.running
@@ -1701,6 +1701,51 @@ def test_only_connected_controllers_are_disconnected(monkeypatch):
     fake.joycon["Connected"] = True
     bluetooth.disconnect_controllers()
     assert fake.calls == ["Disconnect"]
+
+
+def test_how_the_pi_is_doing(app, stick, monkeypatch, tmp_path):
+    def put(path, text):
+        path = tmp_path / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    monkeypatch.setattr(health, "SYS", tmp_path / "sys")
+    monkeypatch.setattr(health, "PROC", tmp_path / "proc")
+    app.health = health.Monitor()
+    open_row(app, stick, "This Pi")     # nothing known, as on another computer
+    assert app.show_health and health.power() is None and health.time_on() == "" and not app.health.batteries
+    press(app, stick, 1)
+    assert not app.show_health and app.in_system
+
+    put("proc/stat", "cpu  100 0 100 700 100 0 0 0 0 0\ncpu0 1 2 3")
+    app.health.look()
+    put("proc/stat", "cpu  175 0 100 725 100 0 0 0 0 0\n")
+    put("proc/meminfo", "MemTotal:  1024000 kB\nMemFree: 1 kB\nMemAvailable:  256000 kB\n")
+    put("proc/uptime", "273900.5 1.0")
+    put("sys/class/thermal/thermal_zone0/temp", "52600\n")
+    put("sys/devices/platform/soc/soc:firmware/get_throttled", "50000\n")
+    left = "sys/class/power_supply/nintendo_switch_controller_battery_0005:057E:2006.0001/"
+    put(left + "device/uevent", "HID_ID=0005:0000057E:00002006\nHID_NAME=Joy-Con (L)\n")
+    put(left + "capacity_level", "Low\n")
+    put(left + "status", "Discharging\n")
+    put("sys/class/power_supply/ps/capacity", "80")
+    put("sys/class/power_supply/ps/scope", "Device")
+    put("sys/class/power_supply/ps/model_name", "Some pad")
+    put("sys/class/power_supply/BAT0/capacity", "50")
+    app.health.look()
+    assert app.health.samples[-1][1:] == (52.6, 75.0, 25.0)
+    assert health.time_on() == "3 days 4 hours" and health.power() == ("Power supply was too weak", False)
+    assert [(b.name, health.WORDS[b.level]) for b in app.health.batteries] == [("Left Joy-Con", "Low"), ("Some pad", "Full")]
+    put("proc/uptime", "65 1")
+    assert health.time_on() == "1 minute"
+
+    stick.guid = JOYCONS["left"]
+    assert app.battery_name(app.health.batteries[0]) == "Left Joy-Con (player 1)"
+    assert ("Left Joy-Con (player 1)", "Battery: low") in [r[:2] for r in all_rows(app)]
+    assert next(r for r in app.system_rows() if r[0] == "This Pi")[1] == "53\u00b0C  >"
+    put("sys/devices/platform/soc/soc:firmware/get_throttled", "50005")
+    app.open_health()
+    app.draw()
+    assert "too weak" in app.health_note()
 
 
 def test_shut_down(app, stick, monkeypatch):
