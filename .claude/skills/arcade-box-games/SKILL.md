@@ -1,6 +1,6 @@
 ---
 name: arcade-box-games
-description: "Build, port, fix or check games for Arcade Box, the user's Raspberry Pi game launcher that installs games from their GitHub (alex4acre/arcade-box) and plays MakeCode Arcade and Pygame games with Joy-Cons. Use this whenever the user wants to make or change a game for their arcade, Pi, TV or Joy-Cons, mentions Arcade Box, MakeCode Arcade, pxt.json, Santa Dash, Cryptid Clash, Poppy's Adventure or Brick Bro, asks why a game doesn't show up, won't install, 'can't convert' or crashes on the Pi, or wants the converter to support something new. Also use it when they ask for 'a game' for the kids without saying what it should run on, before choosing a web page or another engine."
+description: "Build, port, fix or check games for Arcade Box, the user's Raspberry Pi game launcher that installs games from their GitHub (alex4acre/arcade-box) and plays MakeCode Arcade and Pygame games with Joy-Cons. Use this whenever the user wants to make or change a game for their arcade, Pi, TV or Joy-Cons, mentions Arcade Box, MakeCode Arcade, pxt.json, Santa Dash, Cryptid Clash, Poppy's Adventure or Brick Bro, asks why a game doesn't show up, won't install, 'can't convert' or crashes on the Pi, or wants the converter to support something new. Use it too for changes to Arcade Box itself: its menus, controllers, sound, sleep, TV or updates. Also use it when they ask for 'a game' for the kids without saying what it should run on, before choosing a web page or another engine."
 ---
 
 # Games for Arcade Box
@@ -23,6 +23,9 @@ A web page game (HTML, canvas), Godot or Unity game won't show up at all. A
 browser is too slow on this Pi, so port the game to one of these two. If the
 user hasn't said which and it isn't clear from what they have, MakeCode suits
 games the kids will edit, and Pygame suits everything else.
+
+To change Arcade Box itself, or to know what happens around a game (starting, sleeping,
+the TV, updates), read `references/arcade-box.md`.
 
 ## Don't shrink the game to fit
 
@@ -64,7 +67,7 @@ The limits of the Pi and the controllers are real, though. Those are below.
 5. Put the game on its repository's default branch when the user agrees (see below).
 
 Random buttons find crashes, not everything. Also play through each menu,
-feature and ending with `--keys`: a hint button nobody pressed is where a crash
+feature and ending with `--keys`, the pause menu included (`5:menu`, which random runs don't press): a hint button nobody pressed is where a crash
 hides. And say plainly what was only tested here and not on the Pi.
 
 ## What every game needs
@@ -75,14 +78,29 @@ and one menu button (- or +). Rules that follow from that:
 - Everything must work with the stick, A and B. Other controllers may not have X,
   Y, L and R, so use those only as shortcuts, and check that they exist.
 - A is yes or the main action. B is back or the second action.
-- MENU belongs to Arcade Box: a press opens its pause menu in MakeCode games, and
-  holding it leaves any game. Don't need it for anything. That pause menu already has
-  Resume, Restart, Music and Exit game. If the game sets `controller.menu.onEvent` for a
-  pause menu of its own (restart level, choose level), players reach it through **Game
-  menu** in Arcade Box's, one press further away. Offer it with B as well, if B is free.
+- MENU is for pausing and leaving. Holding it for 2 seconds leaves any game. See **Menus** below.
 - No typing, mouse or touch. For names, let players pick letters with the stick.
 - Say on the screen what the buttons do, with the letters on the buttons.
 - Two players each get their own Joy-Con. The second may drop out or join late.
+
+**Menus.** Every game needs a way to pause and a visible way out:
+
+| | MakeCode | Pygame |
+|---|---|---|
+| Pressing MENU | Arcade Box shows its own pause menu: Resume, Restart, Music (if there are songs), Exit game. Don't build another one for those | Nothing happens unless the game does it. Build a pause menu with at least Resume and Exit. `references/pygame.md` has one |
+| The game's own menu | `controller.menu.onEvent` still works, but players reach it through **Game menu** in Arcade Box's, one press further. Offer it with B too, if B is free | Add to the pause menu |
+| After sleeping | The pause menu opens by itself | The game goes on at once, so open the pause menu if a lot of time has passed |
+
+Menus work with the stick and A, B goes back, and the choice that loses something isn't first.
+
+**Sleep.** When nobody has pressed anything for a while (5 minutes or more), or a minute after the TV goes off or to
+something else, Arcade Box freezes the game behind a black screen, maybe for hours. Any button
+goes on at the same spot. The game doesn't get a warning, so it has to cope:
+
+- Save when something is earned, not only at the end or on the way out. The Pi may be turned off meanwhile.
+- Don't press buttons for the player or make them hold one for minutes: only pressing and letting go
+  counts as playing. A long story scene should ask for a button now and then.
+- Don't use the date or the time of day for anything that matters in the game.
 
 **The TV.** People sit a few meters away. Use big text and strong contrast, keep
 important things off the outer edge, and don't rely on color alone.
@@ -120,6 +138,8 @@ work per frame. More than about 3 ms here is a warning.
 | Not on the games screen | Public? Default branch? `game.json` or `pxt.json` valid, and not too deep? For MakeCode: `main.ts` in `files`, and `arcade` as the target? |
 | "it uses things Arcade Box can't convert yet" | The message names file and line. Follow "Don't shrink the game to fit" |
 | Stops while playing | The checker, then the log on the Pi: `~/.local/share/arcade-box/logs/` |
+| Never falls asleep | A Pygame game that doesn't use `Controls`. Or a drifting stick: **System > Controllers > Controller setup** shows what's pressed in green |
+| Timers ran out, or something died, during sleep | It counts with a clock that kept going. See `references/pygame.md` |
 | Worked here, not there | Is the Pi's Arcade Box up to date? Is the game? Compare with the published branch, not a local copy that may be old |
 
 Fix the cause in the right repository: the game's own mistake in the game, a gap

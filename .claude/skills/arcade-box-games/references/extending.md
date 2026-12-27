@@ -1,5 +1,7 @@
 # Extending the MakeCode converter
 
+For the rest of Arcade Box (menus, sleep, TV, sound, controllers), read `arcade-box.md`.
+
 Contents: when, where things are, adding a block, adding language, testing, publishing.
 
 Do this when a game wants something MakeCode has and Arcade Box doesn't. It makes

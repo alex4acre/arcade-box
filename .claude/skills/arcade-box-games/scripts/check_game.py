@@ -9,7 +9,7 @@ it without a window: pressing random buttons in a few runs at once, and pressing
 saves one picture with screenshots. The game's own folder isn't changed.
 
 --keys: time:buttons[:how long], in seconds of game time. Buttons are up down
-left right a b x y l r, joined with + ("3:right+a:0.5"). "2/" in front is player
+left right a b menu x y l r, joined with + ("3:right+a:0.5"). "2/" in front is player
 2 ("4:2/left:1").
 """
 import argparse
@@ -216,6 +216,9 @@ def look_over(folder, manifest, problems, notes):
             problems.append(f'"main" says {manifest.main}, which isn\'t there')
         own = {p.stem for p in folder.rglob("*.py")} | {p.name for p in folder.rglob("*") if p.is_dir()}
         known = set(sys.stdlib_module_names) | own | {"pygame", "numpy", "arcade_input"}
+        code = [p.read_text(encoding="utf-8", errors="replace") for p in folder.rglob("*.py")]
+        if not any('"menu"' in text or "'menu'" in text for text in code):
+            notes.append('no pause menu on MENU (controls.pressed("menu")), so players see no way out')
         for path in sorted(folder.rglob("*.py")):
             try:
                 tree = ast.parse(path.read_bytes(), feature_version=PI_PYTHON)
@@ -245,7 +248,7 @@ def parse_keys(text):
         at, buttons, *long = part.strip().split(":")
         who, _, buttons = buttons.rpartition("/")
         names = buttons.split("+")
-        wrong = [b for b in names if b not in ("up", "down", "left", "right", "a", "b", "x", "y", "l", "r")]
+        wrong = [b for b in names if b not in ("up", "down", "left", "right", "a", "b", "menu", "x", "y", "l", "r")]
         if wrong:
             sys.exit(f"--keys: there's no button {wrong[0]!r}")
         keys.append((float(at), int(who or 1) - 1, names, float(long[0]) if long else 0.15))

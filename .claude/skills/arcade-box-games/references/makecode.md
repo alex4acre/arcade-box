@@ -1,6 +1,6 @@
 # MakeCode Arcade games
 
-Contents: the project, what converts, two players and extra buttons, traps, sound.
+Contents: the project, what converts, two players and extra buttons, pausing and sleeping, traps, sound.
 
 The game stays a normal MakeCode project, so it can also be opened at
 arcade.makecode.com (Import > Import URL) and played on handhelds. Keep it that way:
@@ -80,6 +80,12 @@ namespace ArcadeBox {
 
 `held` is true for as long as the button is down, so remember the last state if
 one press should count once.
+
+## Pausing and sleeping
+
+Arcade Box takes care of both: MENU opens its pause menu, and after sleeping that menu is
+open. `game.runtime()`, `pause`, `game.onUpdateInterval` and `info` countdowns leave that time
+out, so a game needs nothing for it. Say "MENU: pause" on the title screen if there's room.
 
 ## Traps
 
