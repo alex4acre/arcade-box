@@ -131,7 +131,7 @@ def show(state, skip, busy, windowed):
                 sticks.append(pygame.joystick.Joystick(event.device_index))
             elif event.type in (pygame.KEYDOWN, pygame.JOYBUTTONDOWN, pygame.QUIT) and state["can_skip"]:
                 skip.set()
-        screen.fill((18, 22, 40))
+        screen.fill((13, 15, 24))
         if walking:
             picture = walking(time.monotonic() - started)
             screen.blit(picture, ((640 - picture.get_width()) // 2, 70))

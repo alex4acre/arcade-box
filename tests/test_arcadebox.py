@@ -1695,9 +1695,37 @@ def test_hold_menu_to_sleep(app, stick, monkeypatch):
     assert app.asleep and gone == [1]
     press(app, stick, 2)
     assert not app.asleep and not app.in_system
-    font = app.fonts[18]
-    app.shelves = [None, None]
-    assert font.size(app.hints())[0] <= 600
+    assert app.draw_hints(app.hints()) <= 640
+
+
+def test_text_in_other_alphabets(app):
+    """Names of Wi-Fi networks and games can have any letter in them."""
+    for text in ("Caf\u00e9", "\u041f\u0440\u0438\u0432\u0435\u0442", "\u30b2\u30fc\u30e0 \U0001f355", ""):
+        for font in app.fonts.values():
+            assert font.render(text, True, (255, 255, 255)).get_width() >= font.size(text)[0] * 2 - 1
+        app.networks, app.in_system = [wifi.Network(text, 50, "")], True
+        app.say(text * 30)
+        app.draw()
+
+
+def test_draws_less_when_nothing_happens(app, stick, monkeypatch):
+    monkeypatch.setattr(pygame.event, "get", lambda *_: [])
+    app.say("")
+    app.draw()
+    app.lively_at = 0
+    drawn, draw = [], app.draw
+    monkeypatch.setattr(app, "draw", lambda: drawn.append(1) or draw())
+    app.clock = SimpleNamespace(tick=lambda fps: None)
+    app.drawn_at = time.monotonic() + 100
+    app.frame()
+    assert not drawn
+    stick.buttons[13] = 1
+    app.frame()
+    assert drawn, "a button shows at once"
+    drawn.clear()
+    stick.buttons[13], app.lively_at, app.drawn_at = 0, 0, time.monotonic() - 1
+    app.frame()
+    assert drawn, "the clock goes on"
 
 
 def test_only_connected_controllers_are_disconnected(monkeypatch):

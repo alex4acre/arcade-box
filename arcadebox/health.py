@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pygame
 
+from .look import ACCENT, BAD, K, LINE, Painter
 from .paths import data_dir
 
 SYS, PROC = Path("/sys"), Path("/proc")
@@ -129,16 +130,17 @@ class Monitor:
         return getattr(self.samples[-1], what) if self.samples else None
 
 
-LINE, GRID, LIMIT = (57, 135, 229), (52, 60, 92), (226, 92, 92)
+
 
 
 def plot(size, points, low, high, now, limit=None):
     """points: [(when, value)]. The right edge is now, the left edge half an hour ago."""
     w, h = size
-    picture = pygame.Surface(size, pygame.SRCALPHA)
+    picture = pygame.Surface((w * K, h * K), pygame.SRCALPHA)
+    paint = Painter(picture)
     for part in (0, 1, 2):
         y = min(h - 1, h * part // 2)
-        pygame.draw.line(picture, GRID, (0, y), (w, y))
+        paint.line(LINE, (0, y), (w, y))
 
     def at(when, value):
         value = max(low, min(high, value))
@@ -146,16 +148,17 @@ def plot(size, points, low, high, now, limit=None):
     if limit is not None:
         y = at(now, limit)[1]
         for x in range(0, w, 8):
-            pygame.draw.line(picture, LIMIT, (x, y), (x + 3, y))
+            paint.line(BAD, (x, y), (x + 3, y))
     piece = []
     for when, value in [*points, (None, None)]:
         # Not a line across a time when nobody looked
         if value is None or piece and when - piece[-1][0] > EVERY * 4:
             if len(piece) > 1:
-                pygame.draw.lines(picture, LINE, False, [p[1] for p in piece], 2)
+                for (_, a), (_, b) in zip(piece, piece[1:]):
+                    paint.line(ACCENT, a, b, 2)
             piece = []
         if value is not None:
             piece.append((when, at(when, value)))
     if points and points[-1][1] is not None:
-        pygame.draw.circle(picture, LINE, at(*points[-1]), 4)
+        paint.circle(ACCENT, at(*points[-1]), 3.5)
     return picture

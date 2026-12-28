@@ -7,11 +7,12 @@ from pathlib import Path
 import pygame
 
 from . import github, icons
+from .look import K, Painter
 from .platforms import PLATFORMS
 
-CARD = (208, 156)       # the chosen game. The others are smaller
+CARD = (208 * K, 156 * K)       # the chosen game, in real pixels. The others are smaller
 SMALL = 0.62
-STEP = 194              # from the chosen game to the next
+STEP = 200              # from the chosen game to the next
 NEXT = 154              # and on from there
 
 
@@ -94,12 +95,12 @@ def make_card(name, picture, font):
     card = backdrop(name)
     w, h = picture.get_size() if picture else (0, 0)
     if picture and max(w, h) <= 64:     # a sprite: whole steps keep its pixels square
-        times = max(1, min((CARD[0] - 24) // w, (CARD[1] - 16) // h))
+        times = max(1, min((CARD[0] - 24 * K) // w, (CARD[1] - 16 * K) // h))
         big = pygame.transform.scale(picture, (w * times, h * times))
-        shadow = pygame.Surface((max(8, big.get_width() * 3 // 4), 12), pygame.SRCALPHA)
+        shadow = pygame.Surface((max(8, big.get_width() * 3 // 4), 12 * K), pygame.SRCALPHA)
         pygame.draw.ellipse(shadow, (0, 0, 0, 70), shadow.get_rect())
         bottom = (CARD[1] + big.get_height()) // 2
-        card.blit(shadow, ((CARD[0] - shadow.get_width()) // 2, min(bottom - 6, CARD[1] - 12)))
+        card.blit(shadow, ((CARD[0] - shadow.get_width()) // 2, min(bottom - 6 * K, CARD[1] - 12 * K)))
         card.blit(big, ((CARD[0] - big.get_width()) // 2, bottom - big.get_height()))
     elif picture:
         scale = max(CARD[0] / w, CARD[1] / h)
@@ -112,7 +113,7 @@ def make_card(name, picture, font):
         card.blit(image, ((CARD[0] - image.get_width()) // 2, (CARD[1] - image.get_height()) // 2))
     # Rounded corners
     mask = pygame.Surface(CARD, pygame.SRCALPHA)
-    pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(), border_radius=12)
+    Painter(mask).rect((255, 255, 255, 255), (0, 0, CARD[0] / K, CARD[1] / K), 11)
     card = card.convert_alpha()
     card.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
     return card

@@ -1,28 +1,31 @@
-"""The Arcade Box screens. Drawn at 640x360 and scaled up to fit the TV."""
+"""The Arcade Box screens. Laid out on 640x360 and drawn sharper, see look.py."""
 import os
 import queue
 import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 
 import pygame
 
-from . import (account, bigfoot, bluetooth, button, github, health, icons, joycon, library, music, shelves, sound, system,
+from . import (account, bigfoot, bluetooth, button, github, health, icons, joycon, library, look, music, shelves, sound, system,
                tv, wifi)
+from .look import ACCENT, BAD, BG, DIM, GOOD, K, LINE, PANEL, TEXT
 from .paths import APP_DIR, controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
 from .sdk.arcade_input import ACTIONS, EXTRAS, Controls, built_in, input_active, load_mappings
 
 W, H = 640, 360
-BG, PANEL, LINE = (18, 22, 40), (30, 36, 62), (58, 68, 108)
-TEXT, DIM, ACCENT, GOOD, BAD = (240, 240, 232), (160, 168, 196), (255, 200, 64), (120, 214, 130), (255, 130, 110)
 CHECK_EVERY = 6 * 60 * 60     # seconds between looks for a new Arcade Box
 UPDATE_ASLEEP_AFTER, UPDATE_ASLEEP_EVERY = 60, 3 * 60 * 60    # and the same while asleep
 CHECK_GAMES_EVERY = 60 * 60   # and for new versions of the games
 ROWS, ROW_H, LIST_TOP = 8, 30, 60
 INTERNET = "Wi-Fi and updates"
+ROW_ICONS = {"Games": "games", "Controllers": "controller", "Sound": "sound", INTERNET: "wifi",
+             "Sleep, TV and start": "sleep", "This Pi": "pi", "Exit to desktop": "exit", "Shut down": "power"}
+QUIET = 0.25        # seconds between pictures while nothing happens
 LETTERS = ["abcdefghij", "klmnopqrst", "uvwxyz-", "0123456789"]
 SLEEP_TIMES = (5, 10, 15, 30, 60)   # minutes
 WAKING = (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.JOYBUTTONDOWN, pygame.JOYDEVICEADDED)
@@ -113,6 +116,9 @@ class App:
         self.repeat_at = 0
         self.skipped = set()    # controllers whose setup was skipped
         self.covers = {}
+        self.drawn_at = self.lively_at = 0
+        self.said = None        # the message on the screen
+        self.dimmed = None      # the screen behind Bigfoot: (job, picture)
         self.update_ready = False
         self.check_at = 0
         self.bluetooth = "", 1  # what bluetooth.status() last said
@@ -187,12 +193,21 @@ class App:
         pygame.font.init()
         pygame.joystick.init()
         flags = pygame.SCALED | (0 if self.windowed else pygame.FULLSCREEN)
-        self.screen = pygame.display.set_mode((W, H), flags)
+        # Smooth when the TV has more pixels. Not for the games: they get sharp ones.
+        os.environ["PYGAME_FORCE_SCALE"] = "photo"
+        self.screen = pygame.display.set_mode((W * K, H * K), flags)
+        del os.environ["PYGAME_FORCE_SCALE"]
+        look.forget()
+        self.paint = look.Painter(self.screen)
+        self.plain = look.background((W * K, H * K))
+        self.lights = {}        # backgrounds in the colors of a game
+        self.light, self.light_before, self.light_at = None, None, 0
+        self.card_shadow = look.shadow(shelves.CARD, 48)
         pygame.display.set_caption("Arcade Box")
         pygame.mouse.set_visible(self.windowed)
         # The desktop doesn't notice controllers, so it could switch the TV off while someone plays.
         pygame.display.set_allow_screensaver(False)
-        self.fonts = {size: pygame.font.Font(None, size) for size in (18, 22, 26, 34, 90)}
+        self.fonts = {size: look.Letters(size) for size in look.SIZES}
         self.controls = Controls(controls_file(), escape_quits=False)
         self.clock = pygame.time.Clock()
 
@@ -294,25 +309,27 @@ class App:
 
     # --- drawing -----------------------------------------------------------
 
-    def text(self, text, x, y, size=22, color=TEXT, width=None, center=False):
+    def text(self, text, x, y, size=22, color=TEXT, width=None, center=False, side="left"):
         font = self.fonts[size]
         if width and font.size(text)[0] > width:
             while text and font.size(text + "...")[0] > width:
                 text = text[:-1]
             text = text.rstrip() + "..."
-        image = font.render(text, True, color)
-        self.screen.blit(image, (x - image.get_width() // 2 if center else x, y))
+        return self.paint.text(font, text, x, y + size * 0.34, color, "center" if center else side)
+
+    def split(self, text, width, size):
+        """Lines that fit."""
+        lines = [""]
+        for word in text.split():
+            if lines[-1] and self.fonts[size].size(f"{lines[-1]} {word}")[0] > width:
+                lines.append("")
+            lines[-1] = f"{lines[-1]} {word}".strip()
+        return lines
 
     def wrapped(self, text, x, y, width, size=18, color=DIM, lines=5, center=False):
-        line = ""
-        for word in text.split() + [None]:
-            if word and self.fonts[size].size(f"{line} {word}")[0] <= width:
-                line = f"{line} {word}".strip()
-                continue
-            if lines and line:
-                self.text(line, x, y, size, color, width, center)
-                y, lines = y + size, lines - 1
-            line = word or ""
+        for line in self.split(text, width, size)[:lines] if text else []:
+            self.text(line, x, y, size, color, width, center)
+            y += size
         return y
 
     def card(self, entry):
@@ -335,84 +352,136 @@ class App:
         return self.covers[entry.name]
 
     def draw(self):
-        self.screen.fill(BG)
+        self.drawn_at = time.monotonic()
+        games = not (self.typing is not None or self.viewing or self.show_health or self.in_system)
+        if not games:
+            self.screen.blit(self.plain, (0, 0))
         if self.typing is not None:
             self.draw_typing()
         elif self.viewing:
             self.draw_mapping()
         elif self.show_health:
             self.draw_health()
+        elif self.in_system:
+            self.draw_system()
         else:
-            if self.in_system:
-                self.draw_system()
-            else:
-                self.draw_shelf()
-            if self.update_ready:
-                pygame.draw.rect(self.screen, ACCENT, (W - 126, 16, 112, 26), border_radius=8)
-                self.text("Update ready", W - 70, 23, 18, BG, center=True)
+            self.draw_shelf()
+        if games or self.in_system and not (self.typing is not None or self.viewing or self.show_health):
+            self.draw_corner()
+        hints = self.hints()
         if self.dialog:
             self.draw_dialog()
         message, color = self.message
-        if self.job:
-            waited = time.monotonic() - self.job.since
-            if waited >= 0.25:      # don't flash up for something quick
-                self.draw_working(self.job.text, waited)
-        elif message:
-            if self.fonts[22].size(message)[0] <= W - 40:
-                pygame.draw.rect(self.screen, PANEL, (0, H - 54, W, 26))
-                self.text(message, 20, H - 49, 22, color)
-            else:
-                pygame.draw.rect(self.screen, PANEL, (0, H - 88, W, 60))
-                self.wrapped(message, 20, H - 84, W - 40, 18, color, lines=3)
-        self.text("" if self.job else self.hints(), 20, H - 21, 18, DIM)
+        waited = time.monotonic() - self.job.since if self.job else 0
+        if self.job and waited >= 0.25:     # don't flash up for something quick
+            self.draw_working(self.job.text, waited)
+        elif not self.job:
+            if message:
+                self.draw_message(message, color)
+            self.draw_hints(hints)
+        self.said = self.message
         pygame.display.flip()
+
+    def draw_corner(self):
+        """The time, and whether there's an update."""
+        x = W - 28 - self.text(datetime.now().strftime("%I:%M").lstrip("0"), W - 28, 24, 22, DIM, side="right")
+        if self.update_ready:
+            width = self.fonts[18].size("Update ready")[0] + 36
+            self.paint.rect(ACCENT, (x - width - 14, 20, width, 22), 11)
+            self.paint.icon("update", x - width, 31, 14, BG)
+            self.text("Update ready", x - width + 12, 25, 18, BG)
+
+    def draw_message(self, message, color):
+        icon = "problem" if color == BAD else "done" if color == GOOD else "info"
+        small = self.fonts[22].size(message)[0] > W - 120
+        lines = self.split(message, W - 130, 18 if small else 22)[:3]
+        width = max(self.fonts[18 if small else 22].size(line)[0] for line in lines) + 58
+        height = 18 + 16 * len(lines) if small else 32
+        box = ((W - width) / 2, H - 38 - height, width, height)
+        self.paint.rect(LINE, box, 10)
+        self.paint.icon(icon, box[0] + 21, box[1] + height / 2, 17, ACCENT if color == TEXT else color)
+        for i, line in enumerate(lines):
+            size = 18 if small else 22
+            self.text(line, box[0] + 40, box[1] + height / 2 + (i * 2 - len(lines) + 1) * 8 - size * 0.34, size)
+
+    def draw_hints(self, hints):
+        """Every button as it looks, with what it does."""
+        x, y = 28, H - 18
+        for key, what in hints:
+            width = max(16, self.fonts[18].size(key)[0] + 10)
+            self.paint.rect(DIM, (x, y - 8, width, 16), 8)
+            self.text(key, x + width / 2, y - 18 * 0.34, 18, BG, center=True)
+            x += width + 6
+            x += self.text(what, x, y - 18 * 0.34, 18, DIM) + 18
+        return x
 
     def draw_working(self, text, waited):
         """Bigfoot walks until the work is done."""
-        self.screen.fill((45, 45, 45), special_flags=pygame.BLEND_RGB_MULT)     # dim what is behind him
+        behind = self.job or "game"
+        if not self.dimmed or self.dimmed[0] is not behind:
+            self.screen.fill((38, 38, 38), special_flags=pygame.BLEND_RGB_MULT)
+            self.dimmed = behind, self.screen.copy()
+        else:
+            self.screen.blit(self.dimmed[1], (0, 0))
         picture = bigfoot.walking(waited)
-        self.screen.blit(picture, ((W - picture.get_width()) // 2, 86))
-        self.wrapped(text, W // 2, 314, W - 80, 26, ACCENT, lines=3, center=True)
+        big = look.keep(("bigfoot", id(picture)), lambda: pygame.transform.scale(picture, [v * K for v in picture.get_size()]))
+        self.paint.blit(big, ((W - picture.get_width()) / 2, 72))
+        self.wrapped(text, W // 2, 296, W - 100, 26, TEXT, lines=3, center=True)
 
     def hints(self):
+        """[(button, what it does)]"""
         if self.typing is not None:
-            return "Type, or pick letters with A.   B: delete a letter   Esc: cancel"
+            return [("A", "Type"), ("B", "Delete"), ("Esc", "Cancel")]
         if self.dialog:
-            return "Up/Down: choose   A: OK   B: cancel"
+            return [("A", "Choose"), ("B", "Cancel")]
         if self.show_health:
-            return "B: back"
+            return [("B", "Back")]
         if self.viewing:
-            stick, standard, custom = self.viewed()
-            more = len({s.get_guid() for s in self.controls.sticks}) > 1
-            return (("Left/Right: standard or custom   " if standard else "")
-                    + ("Up/Down: other controller   " if more else "")
-                    + ("A: use this" if not self.view_custom else "A: use or change" if custom else "A: choose buttons")
-                    + "   B: back")
+            _, standard, custom = self.viewed()
+            return ([("Stick", "Standard or custom")] if standard else []) + [("A", "Use this" if not self.view_custom else "Use or change" if custom else "Set up buttons"), ("B", "Back")]
         if self.in_system:
-            return "Up/Down: choose   A: OK   " + ("B: back   " if self.category else "") + "MENU: games"
-        updown = "Up/Down: whose games   " if len(self.shelves) > 1 else ""
-        return f"Left/Right: game   {updown}A: choose   B: find new games   MENU: system, hold: sleep"
+            return [("A", "Choose"), ("B", "Back"), ("MENU", "Games")]
+        return [("A", "Choose"), ("B", "Find new games"), ("MENU", "System"), ("Hold MENU", "Sleep")]
 
     def draw_list(self, rows, width):
         """rows: [(label, note, note color, label color)]. Scrolls to keep the choice in view."""
-        row = self.row
+        row, left = self.row, 20
+        icons = any(label in ROW_ICONS for label, *_ in rows)
         top = max(0, min(row - ROWS // 2, len(rows) - ROWS))
         for i, (label, note, color, *shade) in enumerate(rows[top:top + ROWS], top):
-            y = LIST_TOP + (i - top) * ROW_H
+            y, ink = LIST_TOP + (i - top) * ROW_H, shade[0] if shade else TEXT
+            middle, right = y + ROW_H / 2, left + width - 14
             if i == row:
-                pygame.draw.rect(self.screen, LINE, (12, y, width, ROW_H - 4), border_radius=6)
-            note_width = self.fonts[18].size(note)[0] if note else 0
-            self.text(label, 22, y + 4, 26, shade[0] if shade else TEXT, width - note_width - 34)
-            if note:
-                self.text(note, 12 + width - note_width - 8, y + 7, 18, color)
-        if top:
-            self.text("^", 12 + width // 2, LIST_TOP - 12, 18, DIM, center=True)
-        if top + ROWS < len(rows):
-            self.text("more", 12 + width // 2, LIST_TOP + ROWS * ROW_H - 4, 18, DIM, center=True)
+                self.paint.rect(LINE, (left, y + 1, width, ROW_H - 2), 9)
+                self.paint.rect(ACCENT, (left, y + 8, 3, ROW_H - 16), 1.5)
+            x = left + 16
+            if label.startswith("< "):
+                label, note = label[2:], ""
+                self.paint.icon("back", x + 8, middle, 17, DIM)
+                x += 26
+            elif icons:
+                self.paint.icon(ROW_ICONS.get(label, "info"), x + 8, middle, 18, ACCENT if i == row else DIM)
+                x += 30
+            if note.endswith(">"):
+                note = note[:-1].strip()
+                self.paint.icon("more", right - 3, middle, 18, DIM)
+                right -= 16
+            if note in ("On", "Off"):
+                self.paint.switch(note == "On", right, middle)
+                right -= 40
+            elif note:
+                right -= self.text(note, right, middle - 22 * 0.34, 22, ACCENT if color == ACCENT and i == row else DIM,
+                                   side="right") + 12
+            self.text(label, x, middle - 26 * 0.34, 26, ink, right - x)
+        if len(rows) > ROWS:
+            tall = ROWS * ROW_H
+            self.paint.rect(PANEL, (W - 12, LIST_TOP, 4, tall), 2)
+            self.paint.rect(DIM, (W - 12, LIST_TOP + tall * top / len(rows), 4, tall * ROWS / len(rows)), 2)
 
     def draw_empty(self, title, about):
-        self.text(title, W // 2, 140, 34, TEXT, center=True)
-        self.text(about, W // 2, 176, 22, DIM, center=True)
+        self.paint.icon("games", W / 2, 124, 54, LINE)
+        self.text(title, W // 2, 168, 34, TEXT, center=True)
+        self.text(about, W // 2, 202, 22, DIM, center=True)
 
     def smaller(self, card, size):
         """The same card, further away. Made once, in a few sizes, because the Pi is slow."""
@@ -422,51 +491,76 @@ class App:
         key = (id(card), step)      # cards are never thrown away, so an id stays theirs
         if key not in self.covers:
             size = 1 - (1 - shelves.SMALL) * step / 8
-            small = pygame.transform.scale(card, (int(card.get_width() * size), int(card.get_height() * size)))
-            shade = 255 - 14 * step
+            small = pygame.transform.smoothscale(card, (int(card.get_width() * size), int(card.get_height() * size)))
+            shade = 255 - 12 * step
             small.fill((shade, shade, shade, 255), special_flags=pygame.BLEND_RGBA_MULT)
             self.covers[key] = small
         return self.covers[key]
 
+    def draw_light(self, entry):
+        """The background takes on the colors of the chosen game, once it's in the middle."""
+        now, card = time.monotonic(), self.card(entry) if entry else None
+        key = id(card) if card else None
+        if key != self.light and self.slide == (self.pick() if entry else self.slide):
+            self.light_before, self.light, self.light_at = self.light, key, now
+            if card and key not in self.lights:
+                while len(self.lights) > 5:     # each takes some memory
+                    self.lights.pop(next(k for k in self.lights if k != self.light_before))
+                self.lights[key] = look.background((W * K, H * K), card)
+        here = self.lights.get(self.light, self.plain)
+        before, part = self.lights.get(self.light_before, self.plain), min(1, (now - self.light_at) / 0.35)
+        self.screen.blit(here if part == 1 else before, (0, 0))
+        if part < 1:
+            self.lively_at = now
+            here.set_alpha(int(255 * part))
+            self.screen.blit(here, (0, 0))
+            here.set_alpha(None)
+
     def draw_shelf(self):
         shelf = self.shelf
+        self.draw_light(shelf.entries[self.pick()] if shelf and shelf.entries else None)
         if not shelf:
             return self.draw_empty("Whose games?", "Press A to set your GitHub name.")
-        self.text(shelf.title, W // 2, 16, 34, ACCENT, 330, center=True)
-        if len(self.shelves) > 1:
-            here = self.shelves.index(shelf)
-            half = min(330, self.fonts[34].size(shelf.title)[0]) // 2 + 20
-            for side in (-1, 1):
-                x = W // 2 + side * half
-                pygame.draw.polygon(self.screen, DIM, [(x - 6, 26), (x + 6, 26), (x, 18)])
-                pygame.draw.polygon(self.screen, DIM, [(x - 6, 31), (x + 6, 31), (x, 39)])
-            for i in range(len(self.shelves)):
-                pygame.draw.circle(self.screen, ACCENT if i == here else LINE,
-                                   (W // 2 + (i * 2 - len(self.shelves) + 1) * 7, 48), 3)
+        self.text(shelf.title, 28, 22, 34, TEXT, 380)
+        if len(self.shelves) > 1:       # up and down go to the others
+            here, count = self.shelves.index(shelf), len(self.shelves)
+            y = 148 - (count * 12 + 8) / 2
+            for i in range(count):
+                tall = 16 if i == here else 6
+                self.paint.rect(TEXT if i == here else LINE, (W - 16, y, 6, tall), 3)
+                y += tall + 6
         if not shelf.entries:
             return self.draw_empty("No games here yet", "Press A to look on GitHub.")
         pick = self.pick()
-        self.slide += (pick - self.slide) * 0.4
+        self.slide += (pick - self.slide) * 0.35
         if abs(pick - self.slide) < 0.01:
             self.slide = pick
         self.drop = self.drop * 0.55 if abs(self.drop) > 1 else 0
-        middle = 142 + int(self.drop)
+        if self.drop or self.slide != pick:
+            self.lively_at = time.monotonic()
+        middle, (wide, tall) = 146 + self.drop, (v / K for v in shelves.CARD)
         for i in sorted(range(len(shelf.entries)), key=lambda i: -abs(i - self.slide)):     # the chosen one on top
             x, size = shelves.place(i - self.slide)
-            if abs(x) > W // 2 + shelves.CARD[0]:
+            if abs(x) > W // 2 + wide:
                 continue
             card = self.card(shelf.entries[i])
             if size < 1:
                 card = self.smaller(card, size)
-            box = card.get_rect(center=(W // 2 + int(x), middle))
-            self.screen.blit(card, box)
+            w, h = (v / K for v in card.get_size())
+            at = W / 2 + x - w / 2, middle - h / 2
             if i == pick:
-                pygame.draw.rect(self.screen, ACCENT, box.inflate(8, 8), 3, border_radius=15)
+                if size > 0.98:
+                    self.paint.blit(self.card_shadow, (at[0] - 24, at[1] - 16))
+                self.paint.rect(TEXT, (at[0] - 5, at[1] - 5, w + 10, h + 10), 15, 2)
+            self.paint.blit(card, at)
         entry = shelf.entries[pick]
-        self.text(entry.name, W // 2, 232, 34, TEXT, W - 60, center=True)
+        self.text(entry.name, W // 2, 238, 34, TEXT, W - 60, center=True)
         note, color = self.status(entry)
-        self.text(note, W // 2, 260, 22, color, center=True)
-        self.wrapped(entry.about, W // 2, 282, W - 120, 18, DIM, lines=2, center=True)
+        icon = {"Ready to play": "play", "Update available": "update", "Not installed yet": "download"}.get(note, "no")
+        width = self.fonts[22].size(note)[0]
+        self.paint.icon(icon, W / 2 - width / 2 - 3, 272, 16, color)
+        self.text(note, W / 2 + 9, 272 - 22 * 0.34, 22, color, center=True)
+        self.wrapped(entry.about, W // 2, 289, W - 140, 18, DIM, lines=2, center=True)
 
     @staticmethod
     def kind(name):
@@ -982,9 +1076,9 @@ class App:
         self.say(f"Player 1: {one.stick.get_name()}.  Player 2: {two.stick.get_name()}.", GOOD)
 
     def draw_system(self):
-        self.text("System", 20, 16, 34, ACCENT)
+        self.text("Wi-Fi networks" if self.networks is not None else self.category or "System", 28, 22, 34)
         self.draw_list([(label, note, *(shade * 2 or (ACCENT, TEXT)))
-                        for label, note, _, *shade in self.system_rows()], 616)
+                        for label, note, _, *shade in self.system_rows()], 600)
 
     # --- how the Pi is doing -----------------------------------------------
 
@@ -1007,15 +1101,14 @@ class App:
         return battery.name + (f" (player {same[0] + 1})" if len(same) == 1 else "")
 
     def draw_health(self):
-        self.text("This Pi", 20, 16, 34, ACCENT)
+        self.text("This Pi", 28, 22, 34)
         free, weak = health.storage(), health.power()
-        x = 20
+        x = 28
         for fact, color in ((f"On for {health.time_on()}" if health.time_on() else "", TEXT),
                             (f"{free:.0f} GB free for games" if free is not None else "", TEXT),
                             ("" if weak is None else weak[0] or "Power supply is good", BAD if weak and weak[1] else TEXT)):
             if fact:
-                self.text(fact, x, 52, 22, color)
-                x += self.fonts[22].size(fact)[0] + 24
+                x += self.text(fact, x, 54, 18, DIM if color == TEXT else color) + 22
 
         ram, now = health.memory(), time.monotonic()
         degrees = self.health.latest("temperature")
@@ -1024,60 +1117,63 @@ class App:
                 ("Temperature", "temperature", 30, 90, "\u00b0C", how, health.HOT),
                 ("Processor use", "busy", 0, 100, "%", "", None),
                 ("Free memory", "free", 0, 100, "%", f"{ram[0]:.0f} of {ram[1]:.0f} MB" if ram else "", None))):
-            x, width = 20 + i * 206, 188
+            x, width = 32 + i * 202, 172
             value = self.health.latest(what)
-            pygame.draw.rect(self.screen, PANEL, (x - 8, 80, width + 16, 146), border_radius=8)
+            self.paint.rect(PANEL, (x - 8, 80, width + 16, 146), 12)
             self.text(title, x, 88, 18, DIM)
             shown = f"{value:.0f}{unit}" if value is not None else "Not known"
             self.text(shown, x, 104, 26, TEXT)
             self.text(more, x + self.fonts[26].size(shown)[0] + 8, 110, 18, BAD if more == "too hot" else DIM)
             points = [(s.at, getattr(s, what)) for s in self.health.samples if now - s.at < health.KEEP]
-            self.screen.blit(health.plot((width - 26, 70), points, low, high, now, limit), (x, 132))
+            self.paint.blit(health.plot((width - 26, 70), points, low, high, now, limit), (x, 132))
             self.text(str(high), x + width - 22, 128, 18, DIM)
             self.text(str(low), x + width - 22, 194, 18, DIM)
             self.text("30 min ago", x, 208, 18, DIM)
             self.text("now", x + width - 50, 208, 18, DIM)
 
-        self.text("Controller batteries", 20, 236, 18, DIM)
+        self.text("Controller batteries", 28, 238, 18, DIM)
         if not self.health.batteries:
-            self.text("No connected controller says how full it is.", 20, 256, 22, TEXT)
+            self.text("No connected controller says how full it is.", 28, 258, 22, TEXT)
         for i, battery in enumerate(self.health.batteries[:4]):
-            x, y = 20 + i % 2 * 309, 256 + i // 2 * 28
+            x, y = 28 + i % 2 * 300, 258 + i // 2 * 28
             color = BAD if battery.level < 2 else GOOD
-            pygame.draw.rect(self.screen, DIM, (x, y, 40, 18), 2, border_radius=4)
-            pygame.draw.rect(self.screen, DIM, (x + 40, y + 5, 3, 8))
+            self.paint.rect(DIM, (x, y, 40, 18), 5, 1.5)
+            self.paint.rect(DIM, (x + 41, y + 5, 2.5, 8), 1)
             for n in range(battery.level):
-                pygame.draw.rect(self.screen, color, (x + 4 + n * 8, y + 4, 7, 10))
+                self.paint.rect(color, (x + 4 + n * 8, y + 4, 7, 10), 1.5)
             word = "Charging" if battery.charging else health.WORDS[battery.level]
             self.text(f"{self.battery_name(battery)}: {word}", x + 52, y + 1, 22, TEXT, 250)
 
     def draw_dialog(self):
         title, options = self.dialog
-        height = 60 + len(options) * 32
-        box = pygame.Rect(130, (H - height) // 2 - 10, 380, height)
-        pygame.draw.rect(self.screen, PANEL, box, border_radius=8)
-        pygame.draw.rect(self.screen, ACCENT, box, 2, border_radius=8)
-        self.text(title, W // 2, box.y + 14, 26, TEXT, 350, center=True)
+        self.screen.fill((95, 95, 95), special_flags=pygame.BLEND_RGB_MULT)
+        height = 58 + len(options) * 33
+        x, y = 140, (H - height) / 2 - 6
+        self.paint.rect(PANEL, (x, y, 360, height), 16)
+        self.text(title, W // 2, y + 17, 26, TEXT, 330, center=True)
         for i, (label, _) in enumerate(options):
-            y = box.y + 46 + i * 32
-            if i == self.dialog_row:
-                pygame.draw.rect(self.screen, LINE, (box.x + 14, y, 352, 28), border_radius=6)
-            self.text(label, W // 2, y + 6, 22, TEXT, 340, center=True)
+            top, chosen = y + 44 + i * 33, i == self.dialog_row
+            if chosen:
+                self.paint.rect(ACCENT, (x + 14, top, 332, 30), 9)
+            self.text(label, W // 2, top + 15 - 22 * 0.34, 22, BG if chosen else TEXT, 316, center=True)
 
     def draw_typing(self):
         self.text(self.typing_title or "Your Pi's password" if self.use_password else "Their name, or name/repository" if self.adding
-                  else "GitHub name", W // 2, 24, 34, ACCENT, W - 40, center=True)
-        pygame.draw.rect(self.screen, PANEL, (120, 60, 400, 36), border_radius=6)
-        shown = "*" * min(len(self.typing), 30) if self.use_password and not self.typing_title else self.typing
-        while self.fonts[26].size(shown)[0] > 360:      # the end is what's being typed
+                  else "GitHub name", W // 2, 24, 34, TEXT, W - 40, center=True)
+        self.paint.rect(PANEL, (120, 58, 396, 36), 10)
+        self.paint.rect(ACCENT, (120, 58, 396, 36), 10, 1)
+        shown = "\u2022" * min(len(self.typing), 30) if self.use_password and not self.typing_title else self.typing
+        while self.fonts[26].size(shown)[0] > 366:      # the end is what's being typed
             shown = shown[1:]
-        self.text(shown + "_", 132, 68, 26, TEXT, 380)
+        x = 132 + self.text(shown, 132, 76 - 26 * 0.34, 26)
+        self.paint.rect(ACCENT, (x + 2, 67, 1.5, 18))
         for r, keys in enumerate(self.keys()):
             for c, char in enumerate(keys):
-                box = pygame.Rect(120 + c * 40, 112 + r * 36, 400 if len(keys) == 1 else 36, 32)
+                x, y, w = 120 + c * 40, 104 + r * 36, 396 if len(keys) == 1 else 36
                 on = self.cursor == [r, c]
-                pygame.draw.rect(self.screen, ACCENT if on else PANEL, box, border_radius=6)
-                self.text("space" if char == " " else char, box.centerx, box.y + 7, 26, BG if on else TEXT, center=True)
+                self.paint.rect(ACCENT if on else PANEL, (x, y, w, 32), 8)
+                self.text("space" if char == " " else char, x + w / 2, y + 16 - 26 * 0.34, 18 if char == " " else 26,
+                          BG if on else TEXT, center=True)
 
     # --- actions -----------------------------------------------------------
 
@@ -1130,23 +1226,24 @@ class App:
         stop = threading.Event()
         job = Job(lambda progress: account.wait(code, stop), None)
         picture = pygame.image.load(str(APP_DIR / "arcadebox" / "sign_in.png"))
-        picture = pygame.transform.scale(picture, (picture.get_width() * 5, picture.get_height() * 5))
+        picture = pygame.transform.scale(picture, [v * 5 * K for v in picture.get_size()])
         while job.results.empty() and not stop.is_set():
             self.controls.update(pygame.event.get())
             if self.controls.quit:
                 self.running = False
             if self.controls.pressed("b") or not self.running:
                 stop.set()
-            self.screen.fill(BG)
-            self.text("See your private games", W // 2, 24, 34, ACCENT, center=True)
-            self.screen.blit(picture, (40, 84))
+            self.screen.blit(self.plain, (0, 0))
+            self.text("See your private games", 40, 28, 34)
+            self.paint.rect((255, 255, 255), (36, 80, picture.get_width() / K + 8, picture.get_height() / K + 8), 12)
+            self.paint.blit(picture, (40, 84))
             for i, (text, size, color) in enumerate((
                     ("1. Scan this with a phone, or go to", 22, TEXT), (account.DEVICE_PAGE, 26, ACCENT),
                     ("2. Sign in there and type this code:", 22, TEXT))):
                 self.text(text, 256, 90 + i * 32, size, color)
-            self.text(code.text, 256, 190, 90 if self.fonts[90].size(code.text)[0] < W - 270 else 34, TEXT)
+            self.text(code.text, 256, 190, 90 if self.fonts[90].size(code.text)[0] < W - 270 else 34, ACCENT)
             self.text("Arcade Box can only read what you choose, never change it.", 256, 262, 18, DIM)
-            self.text("B: stop", W // 2, 326, 18, DIM, center=True)
+            self.draw_hints([("B", "Stop")])
             pygame.display.flip()
             self.clock.tick(30)
         self.controls.wait_for_release()
@@ -1229,6 +1326,8 @@ class App:
 
     def start_game(self, game):
         started = time.monotonic()
+        self.dimmed = None
+        self.screen.blit(self.plain, (0, 0))
         music.stop()
         self.restore_sound()        # the TV may have been off for a while
 
@@ -1236,7 +1335,6 @@ class App:
             """Keep the window up, so the desktop doesn't show while the game starts."""
             if pygame.display.get_init():
                 pygame.event.get()
-                self.screen.fill(BG)
                 self.draw_working(f"Starting {game.manifest.name}...", time.monotonic() - started)
                 pygame.display.flip()
 
@@ -1533,18 +1631,19 @@ class App:
         self.start_job(lambda progress: bluetooth.paired_controllers(), choose)
 
     def draw_adding(self, status):
-        self.screen.fill(BG)
-        self.text("Add a controller", W // 2, 30, 34, ACCENT, center=True)
+        self.screen.blit(self.plain, (0, 0))
+        self.text("Add a controller", 28, 22, 34)
+        self.paint.rect(PANEL, (28, 66, W - 56, 138), 12)
         for i, (what, how) in enumerate((
                 ("Joy-Con", "Hold the tiny round button between SL and SR"),
                 ("Switch Pro", "Hold the small round button on top"),
                 ("PlayStation", "Hold SHARE (or CREATE) and the PS button"),
                 ("Xbox, 8BitDo", "Hold the pairing button"))):
-            self.text(what, 90, 84 + i * 30, 22, TEXT)
-            self.text(how, 206, 84 + i * 30, 22, DIM, 420)
+            self.text(what, 48, 84 + i * 30, 22, TEXT)
+            self.text(how, 176, 84 + i * 30, 22, DIM, 420)
         self.text("Keep holding until its lights run back and forth or blink fast.", W // 2, 218, 22, TEXT, center=True)
-        self.text(status, W // 2, 262, 26, ACCENT, 600, center=True)
-        self.text("B: stop", W // 2, 326, 18, DIM, center=True)
+        self.text(status, W // 2, 258, 26, ACCENT, 600, center=True)
+        self.draw_hints([("B", "Stop")])
         pygame.display.flip()
 
     def choose_setup(self):
@@ -1608,23 +1707,23 @@ class App:
 
     def draw_mapping(self):
         stick, standard, custom = self.viewed()
-        self.text("Controller setup", 20, 16, 34, ACCENT)
+        self.text("Controller setup", 28, 22, 34)
         if not stick:
             return
-        self.text(stick.get_name(), 20, 50, 18, DIM, W - 40)
+        self.text(stick.get_name(), W - 28, 30, 18, DIM, 300, side="right")
         in_use = self.viewing in self.controls.mappings
         tabs = [("Standard", False), ("Custom", True)] if standard else [("Your buttons", True)]
         for i, (name, is_custom) in enumerate(tabs):
             x = W // 2 + (i * 2 - len(tabs) + 1) * 100
             chosen = is_custom == self.view_custom
-            pygame.draw.rect(self.screen, ACCENT if chosen else PANEL, (x - 94, 72, 188, 28), border_radius=8)
-            self.text(name + ("  (in use)" if is_custom == in_use else ""), x, 78, 22, BG if chosen else DIM, center=True)
+            self.paint.rect(ACCENT if chosen else PANEL, (x - 94, 66, 188, 28), 14)
+            self.text(name + ("  (in use)" if is_custom == in_use else ""), x, 80 - 22 * 0.34, 22, BG if chosen else DIM, center=True)
         mapping = custom if self.view_custom else standard
         if not mapping:
             self.text("There are no custom buttons yet.", W // 2, 176, 26, TEXT, center=True)
             self.text("Press A to choose what every button does.", W // 2, 206, 22, DIM, center=True)
         elif standard:
-            self.screen.blit(joycon.picture(stick, mapping, self.fonts), ((W - joycon.W) // 2, 104))
+            self.paint.blit(joycon.picture(stick, mapping, self.fonts), ((W - joycon.W) // 2, 104))
             self.text("Hold it sideways, with the stick on the left.", W // 2, 299, 18, DIM, center=True)
         else:
             for i, action in enumerate(a for a in ACTIONS + EXTRAS if a in mapping):
@@ -1700,13 +1799,13 @@ class App:
         return found
 
     def draw_setup(self, action, stick, seconds):
-        self.screen.fill(BG)
-        self.text("Controller setup", W // 2, 50, 34, ACCENT, center=True)
+        self.screen.blit(self.plain, (0, 0))
+        self.text("Controller setup", W // 2, 50, 34, TEXT, center=True)
         self.text(stick.get_name(), W // 2, 84, 22, DIM, 600, center=True)
-        self.text(SETUP_STEPS[action], W // 2, 160, 34, TEXT, 620, center=True)
+        self.text(SETUP_STEPS[action], W // 2, 150, 34, ACCENT, 620, center=True)
         steps = ACTIONS + EXTRAS
         if action in EXTRAS:
-            self.text("Don't have one? Press A to finish.", W // 2, 224, 22, ACCENT, center=True)
+            self.text("Don't have one? Press A to finish.", W // 2, 224, 22, TEXT, center=True)
         self.text(f"Step {steps.index(action) + 1} of {len(steps)}", W // 2, 200, 22, DIM, center=True)
         self.text(f"Hold the controller the way you'll play. Skips in {max(0, int(seconds))} seconds, or press Esc.",
                   W // 2, 320, 18, DIM, center=True)
@@ -1874,8 +1973,17 @@ class App:
                 self.setup_controller(stick)
             else:
                 self.handle(events)
-        self.draw()
+        if self.lively(events):
+            self.draw()
         self.clock.tick(30)
+
+    def lively(self, events):
+        """Is there something new to see? Drawing the same again would only keep the Pi warm."""
+        now = time.monotonic()
+        if events or self.controls.changed or self.controls.x or self.controls.y:
+            self.lively_at = now
+        return bool(self.job or self.viewing or now - self.lively_at < 0.5 or now - self.drawn_at >= QUIET
+                    or self.message is not self.said)
 
     def run(self):
         self.tv.start()

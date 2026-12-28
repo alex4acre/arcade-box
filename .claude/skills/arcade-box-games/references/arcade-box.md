@@ -27,7 +27,9 @@ MENU, a sign of activity, no trouble with being frozen, and a readable error.
   MENU opens System, held for 3 seconds sleeps.
 - **System**: Games, Controllers, Sound, Wi-Fi and updates, Sleep TV and start, This Pi, Exit to desktop, Shut down. That's 8
   rows, all that fits, so **Shut down** stays visible. A new setting goes inside a category.
-- `App` in `app.py` draws on 640 x 360. A setting is a row `(label, note, action[, color])` in `categories()`. Slow work goes
+- `App` in `app.py` lays screens out on 640 x 360 and `look.py` draws them twice as sharp, with its own fonts, icons and rounded
+  shapes. Use `self.text`, `self.paint` and the colors there, not `pygame.draw`. Buttons are shown by `hints()`.
+- A setting is a row `(label, note, action[, color])` in `categories()`. Slow work goes
   through `start_job`, which shows Bigfoot. Messages go through `say`, choices through `open_dialog`.
 
 ## Where things are
