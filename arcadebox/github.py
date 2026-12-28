@@ -1,9 +1,10 @@
-"""Finds games in people's public GitHub repositories and downloads them.
+"""Finds games in people's GitHub repositories and downloads them.
 
 A place to look, or source, is a person ("someone") or one repository ("someone/game").
 
 A game is any folder with a game.json in it, or a MakeCode pxt.json: a whole repository, or folders
-inside one, such as games/my-game/. No login is used or needed.
+inside one, such as games/my-game/. No login is needed. With one (see account.py), private repositories
+that it may read are found too.
 """
 import json
 import re
@@ -15,7 +16,7 @@ from dataclasses import asdict, dataclass
 from pathlib import PurePosixPath
 from urllib.parse import quote
 
-from . import library
+from . import account, library
 from .paths import data_dir, read_json, write_json
 
 API = "https://api.github.com"
@@ -51,6 +52,7 @@ class RemoteGame:
     description: str
     type: str
     cover: str = ""
+    private: bool = False
 
     @property
     def id(self):
@@ -75,11 +77,22 @@ def valid_source(source):
 
 def open_url(url):
     request = urllib.request.Request(url, headers={"User-Agent": "arcade-box"})
+    if "/contents/" in url:
+        request.add_header("Accept", "application/vnd.github.raw+json")
+    try:
+        login = account.token() if url.startswith(API + "/") else ""
+    except account.AccountError as e:
+        raise GitHubError(str(e))
+    if login:       # not sent along when GitHub points to another address
+        request.add_unredirected_header("Authorization", f"Bearer {login}")
     try:
         return urllib.request.urlopen(request, timeout=20)
     except urllib.error.HTTPError as e:
         if e.code == 429 or (e.code == 403 and e.headers.get("X-RateLimit-Remaining") == "0"):
             raise GitHubError("GitHub needs a break. Try again in an hour.")
+        if e.code == 401 and login:
+            account.sign_out()
+            raise GitHubError("Your GitHub sign-in has ended. Sign in again in System > Games.")
         if e.code == 404:
             raise NotFound("GitHub couldn't find that. Is the name right?")
         if e.code == 409:
@@ -110,23 +123,44 @@ def fetch_json(url):
 def list_repos(user):
     if "/" in user:
         return [fetch_json(f"{API}/repos/{user}")]
+    private = [r for r in private_repos() if r["full_name"].lower().startswith(user.lower() + "/")]
     repos, page = [], 1
     while True:
         batch = fetch_json(f"{API}/users/{quote(user)}/repos?per_page=100&sort=pushed&page={page}")
         repos += batch
         if len(batch) < 100:
-            return [r for r in repos if not r.get("private")]
+            return [r for r in repos if not r.get("private")] + private
         page += 1
 
 
-def raw_url(repo, branch, path):
+def private_repos():
+    """The ones that whoever signed in lets this Arcade Box read."""
+    if not account.signed_in():
+        return []
+    found = []
+    for place in fetch_json(f"{API}/user/installations?per_page=100").get("installations", []):
+        page = 1
+        while True:
+            batch = fetch_json(f"{API}/user/installations/{int(place['id'])}/repositories"
+                               f"?per_page=100&page={page}").get("repositories", [])
+            found += [r for r in batch if r.get("private")]
+            if len(batch) < 100:
+                break
+            page += 1
+    return found
+
+
+def file_url(repo, branch, path, private):
+    if private:
+        return f"{API}/repos/{repo}/contents/{quote(path)}?ref={quote(branch, safe='')}"
     return f"{RAW}/{repo}/{quote(branch)}/{quote(path)}"
 
 
 def fetch_file(game, path):
     """One file of a game, without downloading the rest."""
     try:
-        return fetch(raw_url(game.repo, game.branch, f"{game.folder}/{path}".lstrip("/")), limit=4 * 1024 * 1024)
+        return fetch(file_url(game.repo, game.branch, f"{game.folder}/{path}".lstrip("/"), game.private),
+                     limit=4 * 1024 * 1024)
     except NotFound:
         raise FileNotFoundError(path)
 
@@ -148,7 +182,7 @@ def game_folders(tree):
 
 
 def scan_repo(repo):
-    full, branch = repo["full_name"], repo["default_branch"]
+    full, branch, private = repo["full_name"], repo["default_branch"], bool(repo.get("private"))
     # Not its "size": that says 0 for a while when a repository is new.
     try:
         tree = fetch_json(f"{API}/repos/{full}/git/trees/{quote(branch, safe='')}?recursive=1")
@@ -161,12 +195,12 @@ def scan_repo(repo):
         try:
             for name in library.MANIFESTS:
                 if prefix + name in paths:
-                    manifest = library.Manifest.parse(fetch(raw_url(full, branch, prefix + name)), name)
+                    manifest = library.Manifest.parse(fetch(file_url(full, branch, prefix + name, private)), name)
                     break
         except ValueError:
             continue
         game = RemoteGame(full, branch, folder, version, manifest.name,
-                          manifest.description, manifest.type)
+                          manifest.description, manifest.type, private=private)
         game.cover = fetch_cover(game, prefix + manifest.image) if manifest.image else ""
         games.append(game)
     return games
@@ -178,7 +212,7 @@ def fetch_cover(game, path):
         return ""
     target = data_dir() / "covers" / (game.id + suffix)
     try:
-        data = fetch(raw_url(game.repo, game.branch, path), limit=2 * 1024 * 1024)
+        data = fetch(file_url(game.repo, game.branch, path, game.private), limit=2 * 1024 * 1024)
         target.parent.mkdir(exist_ok=True)
         target.write_bytes(data)
     except (GitHubError, OSError):
@@ -214,7 +248,7 @@ def cached_games(user):
 
 
 def find_games(user, progress=lambda text: None, everything=True):
-    """All games in a user's public repositories, or in one repository.
+    """All games in a user's repositories, or in one repository.
 
     GitHub allows 60 lookups an hour without a login, so repositories that
     haven't changed since last time come from the cache.
@@ -254,6 +288,8 @@ def _find_games(user, progress, everything):
 
 def download_and_install(game, progress=lambda text: None):
     url = f"{ZIP}/{game.repo}/zip/refs/heads/{quote(game.branch)}"
+    if game.private:
+        url = f"{API}/repos/{game.repo}/zipball/{quote(game.branch)}"
     with tempfile.TemporaryFile(dir=data_dir()) as archive:
         with open_url(url) as response:
             size = 0

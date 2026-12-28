@@ -115,9 +115,9 @@ work per frame. More than about 3 ms here is a warning.
 
 ## Getting it onto the Pi
 
-- The repository has to be **public**, and the game on its **default branch**.
-  Work on another branch doesn't reach the Pi, and private repositories aren't
-  shown. Never make a repository public without asking: it publishes everything in it.
+- The repository has to be **public**, or allowed under **System > Games > Private games**, and the game on its **default branch**.
+  Work on another branch doesn't reach the Pi. Arcade Box itself has to stay public, or it
+  can't update. Never make a repository public without asking: it publishes everything in it.
 - `game.json` or `pxt.json` can be at the top, or up to three folders down
   (`games/my-game/pxt.json`). A repository can hold several games, but a game can't be
   inside another game's folder.

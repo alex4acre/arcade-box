@@ -2,6 +2,7 @@ import base64
 import errno
 import io
 import json
+import os
 import struct
 import subprocess
 import threading
@@ -14,7 +15,7 @@ from types import SimpleNamespace
 import pygame
 import pytest
 
-from arcadebox import app as app_module, wifi
+from arcadebox import account, app as app_module, button, wifi
 from arcadebox import bluetooth, github, health, library, rescue, sound, system, tv
 from arcadebox import joycon as joycon_picture
 from arcadebox.app import App
@@ -347,6 +348,7 @@ def app(monkeypatch, stick):
     monkeypatch.setattr(tv, "devices", lambda: [])
     monkeypatch.setattr(sound, "status", lambda: ([], "No sound here"))
     monkeypatch.setattr(wifi, "status", lambda: wifi.Status("No Wi-Fi here"))
+    monkeypatch.setattr(button, "open_pin", lambda: None)
     FakeGitHub(monkeypatch)
     controls_file().parent.mkdir(exist_ok=True)
     controls_file().write_text(json.dumps({"joycon": {
@@ -1990,6 +1992,168 @@ def test_missing_hdmi_sound(app, monkeypatch, home):
     assert app.saved_sound["name"] == "TV (HDMI)"
     monkeypatch.setattr(sound, "screen_connected", lambda: False)
     assert "TV on?" in sound.why_no_hdmi()
+
+
+# --- signing in to GitHub --------------------------------------------------
+
+class FakeSite:
+    """github.com and api.github.com, for whoever has the right token."""
+
+    def __init__(self, monkeypatch):
+        self.asked, self.answers, self.good = [], [], "Bearer t1"
+        monkeypatch.setattr(account, "CLIENT_ID", "id1")
+        monkeypatch.setattr(urllib.request, "urlopen", self.urlopen)
+        self.repo = {"full_name": "Me/hidden", "name": "hidden", "default_branch": "main", "private": True, "pushed_at": "t"}
+
+    def urlopen(self, request, timeout):
+        url, login = request.full_url, request.unredirected_hdrs.get("Authorization")
+        assert "Authorization" not in request.headers, "that would follow a redirect to another site"
+        assert not login or url.startswith("https://api.github.com/")
+        self.asked.append((url, login))
+        if url.startswith("https://github.com/login/"):
+            self.sent = request.data.decode()
+            return io.BytesIO(json.dumps(self.answers.pop(0)).encode())
+        if login and login != self.good:
+            raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, None)
+        if url.endswith("/repos/Else/x"):
+            return io.BytesIO(json.dumps({**self.repo, "full_name": "Else/x"}).encode())
+        files = {"game.json": json.dumps(GOOD).encode(), "main.py": b"x = 1"}
+        for part, answer in (("/user/installations?", {"installations": [{"id": 7}]}),
+                             ("/installations/7/", {"repositories": [self.repo, {**self.repo, "full_name": "Else/x"}]}),
+                             ("/users/", []), ("/git/trees/", {"sha": "v1", "tree": [
+                                 {"path": p, "type": "blob", "sha": p} for p in files]})):
+            if part in url:
+                return io.BytesIO(json.dumps(answer).encode())
+        assert login, "private things need it"
+        if "/zipball/" in url:
+            return make_zip({"game.json": GOOD, "main.py": "x = 1"})
+        return io.BytesIO(files[url.split("/contents/")[1].split("?")[0]])
+
+
+def test_sign_in_and_private_games(monkeypatch):
+    site = FakeSite(monkeypatch)
+    assert not account.signed_in() and account.token() == ""
+    site.answers = [{"user_code": "AB12-CD34", "device_code": "d", "interval": 0},
+                    {"error": "authorization_pending"}, {"access_token": "t1", "refresh_token": "r1", "expires_in": 28800}]
+    code = account.start()
+    assert code.text == "AB12-CD34" and account.wait(code, threading.Event())
+    assert account.signed_in() and account.login_file().stat().st_mode & 0o777 == 0o600
+    [game] = github.find_games("me")
+    assert game.private and game.repo == "Me/hidden", "not the ones of somebody else"
+    for source in ("else", "Else/x"):       # who shared theirs, and one repository of them
+        assert [(g.repo, g.private) for g in github.find_games(source, everything=False)] == [("Else/x", True)]
+    assert github.download_and_install(game) == library.installed_games()[0].id
+    assert not any("raw.githubusercontent" in url or "codeload" in url for url, _ in site.asked)
+
+    # It gets a new token before the old one ends
+    account.write_json(account.login_file(), {"token": "t1", "refresh": "r1", "ends": time.time() + 10})
+    site.answers, site.good = [{"access_token": "t2", "refresh_token": "r2", "expires_in": 28800}], "Bearer t2"
+    assert len(github.find_games("me")) == 1 and account.token() == "t2" and "refresh_token=r1" in site.sent
+
+    site.good = "Bearer somebody took it back"
+    with pytest.raises(github.GitHubError, match="Sign in again"):
+        github.find_games("me")
+    assert not account.signed_in() and account.token() == ""
+
+
+@pytest.mark.parametrize("answer, words", [
+    ({"error": "access_denied"}, "canceled"), ({"error": "expired_token"}, "too old"),
+    ({"error": "device_flow_disabled"}, "didn't accept")])
+def test_sign_in_that_doesnt_work(monkeypatch, answer, words):
+    FakeSite(monkeypatch).answers = [answer]
+    with pytest.raises(account.AccountError, match=words):
+        account.wait(account.Code("A", "d", 0, time.monotonic() + 9), threading.Event())
+    stop = threading.Event()
+    stop.set()
+    assert account.wait(account.Code("A", "d", 0, 0), stop) is False and not account.signed_in()
+
+
+def test_sign_in_on_the_tv(app, stick, monkeypatch):
+    assert "Private games" not in [r[0] for r in all_rows(app)], "it needs an id from GitHub first"
+    monkeypatch.setattr(account, "CLIENT_ID", "id1")
+    monkeypatch.setattr(account, "start", lambda: account.Code("AB12-CD34", "d", 0, 0))
+
+    def signed(code, stop):
+        time.sleep(0.2)
+        account._keep({"access_token": "t1"})
+        return True
+    monkeypatch.setattr(account, "wait", signed)
+    monkeypatch.setattr(github, "private_repos", lambda: [])
+    open_row(app, stick, "Private games")
+    finish_job(app)
+    assert account.signed_in() and "Found" in app.message[0]
+    open_row(app, stick, "Private games")
+    app.dialog_row = 1
+    press(app, stick, 0)
+    assert not account.signed_in()
+
+
+# --- the power button ------------------------------------------------------
+
+@pytest.fixture
+def pin(monkeypatch):
+    """A pipe instead of the pin. Call it with True for down."""
+    end, start = os.pipe()
+    state = [False]
+    monkeypatch.setattr(button, "is_down", lambda pin: state[0])
+    monkeypatch.setattr(button, "HOLD", 0.4)
+
+    def change(down):
+        state[0] = down
+        os.write(start, struct.pack("QI", 0, button.EVENT_DOWN if down else button.EVENT_UP).ljust(button.EVENT, b"\0"))
+    change.end = end
+    yield change
+    os.close(start)
+
+
+def test_power_button(pin):
+    held = []
+    power = button.Button(lambda: held.append(1), pin.end)
+    pin(False)      # it was down at the start, from turning the Pi on
+    time.sleep(0.05)
+    assert not power.pressed()
+    pin(True)
+    pin(False)      # a contact that bounces
+    time.sleep(0.05)
+    assert not power.pressed()
+    pin(True)
+    time.sleep(0.1)
+    assert power.held() > 0.05
+    pin(False)
+    time.sleep(0.05)
+    assert power.pressed() and not power.pressed() and not held
+    pin(True)
+    time.sleep(0.6)
+    assert held == [1]
+    pin(False)
+    time.sleep(0.05)
+    assert not power.pressed() and held == [1]
+
+
+def test_no_power_button():
+    assert button.open_pin() is None, "no pins on this computer"
+    power = button.Button(lambda: 1 / 0)
+    assert not power.pressed() and power.held() == 0
+
+
+def test_power_button_sleeps_and_shuts_down(app, monkeypatch, pin):
+    def refuse():
+        raise system.PowerError("No.")
+    monkeypatch.setattr(system, "power_off", refuse)
+    app.button = button.Button(app.button_held, pin.end)
+
+    def push(seconds):
+        pin(True)
+        time.sleep(seconds)
+        pin(False)
+        time.sleep(0.05)
+        app.frame()
+    push(0.1)
+    assert app.asleep
+    push(0.1)
+    assert not app.asleep
+    push(0.6)
+    assert app.message[0] == "No." and not app.asleep
 
 
 # --- Wi-Fi -----------------------------------------------------------------

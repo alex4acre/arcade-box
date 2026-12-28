@@ -8,7 +8,8 @@ import time
 
 import pygame
 
-from . import bigfoot, bluetooth, github, health, icons, joycon, library, music, shelves, sound, system, tv, wifi
+from . import (account, bigfoot, bluetooth, button, github, health, icons, joycon, library, music, shelves, sound, system,
+               tv, wifi)
 from .paths import APP_DIR, controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
@@ -59,7 +60,7 @@ class Job:
         try:
             self.results.put((work(self._progress), ""))
         except (github.GitHubError, bluetooth.BluetoothError, sound.SoundError, system.PowerError,
-                wifi.WifiError) as e:
+                wifi.WifiError, account.AccountError) as e:
             self.results.put((None, str(e)))
         except Exception as e:  # Show it instead of waiting forever.
             self.results.put((None, f"Something went wrong: {e}"))
@@ -145,6 +146,8 @@ class App:
         self.show_health = False
         self.viewing = None         # whose buttons Controller setup shows
         self.view_custom = False
+        self.power_problem = ""
+        self.button = button.Button(self.button_held)
         self.pressed_at = time.monotonic()
         self.someone_here = False   # has a button been pressed since the start?
         after = settings.get("sleep_after")
@@ -508,6 +511,8 @@ class App:
         return {
             "Games": (self.user, [
                 ("GitHub name", self.user or "not set", self.edit_name),
+                *([("Private games", "Signed in", self.ask_sign_out) if account.signed_in() else
+                   ("Private games", "Sign in to GitHub", self.sign_in)] if account.CLIENT_ID else []),
                 ("Other people's games", str(len(self.others) or "None"), self.choose_sources)]),
             "Controllers": (f"{playing or 'None'} connected", [
                 *self.bluetooth_rows(), ("Controller setup", "", self.choose_setup), *self.player_rows(),
@@ -559,14 +564,43 @@ class App:
     def sleep_now(self):
         """Somebody chose to, so they see this screen, and the TV can go off as well."""
         self.fall_asleep()
+        self.turn_tv_off()
+
+    def turn_tv_off(self):
         if not self.tv_off or not tv.devices() or self.tv.showing is False:
             return
 
         def work():
             self.tv_off_problem = tv.turn_off()
         self.tv_waking = None       # turn_off() ends that
-        self.tv_quiet_until = self.asleep + TV_QUIET
+        self.tv_quiet_until = time.monotonic() + TV_QUIET
         threading.Thread(target=work, daemon=True).start()
+
+    def button_held(self):
+        """The power button, for long enough. On the button's own thread, so it also works if this one hangs."""
+        self.message = ("Shutting down. Unplug the Pi when its green light stops blinking.", ACCENT)
+        try:
+            system.power_off()
+        except system.PowerError as e:
+            self.power_problem = str(e)
+
+    def check_button(self):
+        """A short press sleeps or wakes."""
+        if self.power_problem:
+            self.say(self.power_problem, BAD)
+            self.power_problem = ""
+        held = self.button.held()
+        if held > 0.6 and not self.asleep:
+            left = button.HOLD - held
+            self.active_at = time.monotonic()
+            self.say(f"Keep holding to shut down... {int(left) + 1}" if left > 0 else "Shutting down...", ACCENT)
+        elif self.message[0].startswith("Keep holding to shut"):
+            self.say("")
+        if self.button.pressed():
+            if self.asleep:
+                self.wake_up()
+            elif not self.job:
+                self.sleep_now()
 
     def tv_chose_us(self, since):
         """Has somebody gone to the Pi's input with the TV's remote since then?"""
@@ -1088,6 +1122,50 @@ class App:
             options.append(("+ Add a name", self.type_source))
         self.open_dialog("Other people's games", options + [("Done", lambda: None)])
 
+    def sign_in(self):
+        """Shows a code to type on GitHub's site, and waits until that's done."""
+        self.start_job(lambda progress: account.start(), self.show_code)
+
+    def show_code(self, code):
+        stop = threading.Event()
+        job = Job(lambda progress: account.wait(code, stop), None)
+        picture = pygame.image.load(str(APP_DIR / "arcadebox" / "sign_in.png"))
+        picture = pygame.transform.scale(picture, (picture.get_width() * 5, picture.get_height() * 5))
+        while job.results.empty() and not stop.is_set():
+            self.controls.update(pygame.event.get())
+            if self.controls.quit:
+                self.running = False
+            if self.controls.pressed("b") or not self.running:
+                stop.set()
+            self.screen.fill(BG)
+            self.text("See your private games", W // 2, 24, 34, ACCENT, center=True)
+            self.screen.blit(picture, (40, 84))
+            for i, (text, size, color) in enumerate((
+                    ("1. Scan this with a phone, or go to", 22, TEXT), (account.DEVICE_PAGE, 26, ACCENT),
+                    ("2. Sign in there and type this code:", 22, TEXT))):
+                self.text(text, 256, 90 + i * 32, size, color)
+            self.text(code.text, 256, 190, 90 if self.fonts[90].size(code.text)[0] < W - 270 else 34, TEXT)
+            self.text("Arcade Box can only read what you choose, never change it.", 256, 262, 18, DIM)
+            self.text("B: stop", W // 2, 326, 18, DIM, center=True)
+            pygame.display.flip()
+            self.clock.tick(30)
+        self.controls.wait_for_release()
+        self.active_at = time.monotonic()
+        if stop.is_set():
+            return self.say("")
+        _, error = job.results.get()
+        if error:
+            return self.say(error, BAD)
+        if self.user:
+            return self.refresh()
+        self.say("You're signed in. Now set your GitHub name.", GOOD)
+
+    def ask_sign_out(self):
+        def leave():
+            account.sign_out()
+            self.say("Signed out. Private games you installed stay, but don't get updates.", GOOD)
+        self.open_dialog("Private games", [("Stay signed in", lambda: None), ("Sign out", leave)])
+
     def remove_source(self, name):
         self.others.remove(name)
         self.save_settings()
@@ -1199,9 +1277,10 @@ class App:
 
     def sleep_in_game(self, running):
         """After a while without buttons, freeze the game behind a black screen. It goes on where it was."""
+        pressed = self.button.pressed()
         if self.nap:
             by_tv = self.tv_chose_us(self.nap_at)
-            if by_tv or self.nap.poll() is not None:
+            if by_tv or pressed or self.nap.poll() is not None:
                 self.nap.kill()
                 self.nap.wait()
                 self.nap, self.tv.quiet = None, False
@@ -1212,8 +1291,8 @@ class App:
                 self.expect_sound()
             return
         idle = running.idle()       # 0 if the game doesn't tell, and then it's never put to sleep
-        if self.sleep_on and pygame.display.get_init() and (
-                idle >= self.sleep_after * 60 or idle and self.tv_is_away(time.monotonic() - idle)):
+        if pygame.display.get_init() and (pressed or self.sleep_on and (
+                idle >= self.sleep_after * 60 or idle and self.tv_is_away(time.monotonic() - idle))):
             try:
                 self.nap = subprocess.Popen([sys.executable, "-m", "arcadebox.blackout"], cwd=APP_DIR, env={
                     **os.environ, "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS": "1"})
@@ -1221,6 +1300,8 @@ class App:
                 return
             running.freeze()
             self.nap_at, self.tv.quiet = time.monotonic(), True
+            if pressed:
+                self.turn_tv_off()
             threading.Thread(target=bluetooth.disconnect_controllers, daemon=True).start()
 
     def open_dialog(self, title, options):
@@ -1770,6 +1851,7 @@ class App:
         if self.controls.quit:
             self.running = False
             return
+        self.check_button()
         if not self.asleep:
             self.rest(events)
         if self.asleep:

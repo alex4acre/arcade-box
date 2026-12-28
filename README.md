@@ -31,12 +31,17 @@ turn the Pi off and on: once the fix is on GitHub, that installs it. Any button 
 the look. For this, turn on **System > Sleep, TV and start > Start when the Pi turns
 on**. **System > Wi-Fi and updates > Update automatically** turns both off.
 
+**System > Games > Private games** signs in to GitHub, so games in your private repositories show
+up too. The TV shows a code to type on GitHub's site with a phone. Arcade Box can only read the
+repositories you choose, never change them. Games run as the same user of the Pi, so a game could
+read that sign-in too: only install games you trust. See [Setting up the sign-in](#setting-up-the-sign-in).
+
 **System > Games > Other people's games** adds up to six more places to look: a GitHub
 name for all of someone's games, or `name/repository` for one. Their MakeCode
 and Pygame games then get a row of their own on the games screen.
 
-The Pi can only download from **public** repositories. No GitHub login is
-stored on it.
+The Pi downloads from **public** repositories without any GitHub login, and from private ones
+once you sign in. Arcade Box's own repository has to stay public, or it can't update.
 
 To pair a new Bluetooth controller, choose **System > Controllers > Add a controller** and
 hold its pairing button until the lights run. On a Joy-Con that's the tiny round
@@ -93,6 +98,11 @@ Pi installs updates by itself about once a day, with Debian's
 `unattended-upgrades`, even when Arcade Box is closed. You can choose whether it
 restarts at 4 AM when an update needs that. If your Pi wants a password, Arcade
 Box asks for it each time you change this, passes it to `sudo` and forgets it.
+You can add a power button that springs back, between pin 5 (GPIO3) and pin 6 (ground). A short
+press sleeps or wakes, also during a game. Holding it for 3 seconds shuts the Pi down safely, and a
+press starts it again. Without one, nothing changes. It doesn't work together with I2C, which uses
+the same pin and is off unless you turned it on.
+
 Turn the Pi off with **System > Shut down** rather than pulling the plug, in case
 it's in the middle of an update. The same menu can restart it.
 
@@ -246,3 +256,22 @@ Games, saves, settings and error logs are in `~/.local/share/arcade-box`.
 
 Run the tests with `python3 -m pytest` (needs `pytest` and a display, or
 `xvfb-run`).
+
+## Setting up the sign-in
+
+Private games need Arcade Box to be registered with GitHub, once:
+
+1. On GitHub, open **Settings > Developer settings > GitHub Apps > New GitHub App**.
+2. Give it a name, and this repository's address as the homepage.
+3. Tick **Enable Device Flow**, and untick **Active** under Webhook.
+4. Under **Repository permissions**, set **Contents** to **Read-only**. Leave the rest alone.
+5. Choose **Only on this account** and create it. Or **Any account**, to also play games from
+   somebody else's private repositories, see below.
+6. Put its **Client ID** in `CLIENT_ID` in `arcadebox/account.py`. It isn't a secret. Don't make a
+   client secret or a private key: Arcade Box doesn't need them.
+7. Choose **Install App**, **Only select repositories**, and pick the ones Arcade Box may read.
+   You can change that later on GitHub under **Settings > Applications**.
+
+For a game in somebody else's private repository, they add you to it as a collaborator, open the
+app's page (`github.com/apps/` and its name) and install it for just that repository. Then add
+`name/repository` under **System > Games > Other people's games**. Public ones only need that last step.

@@ -40,6 +40,8 @@ MENU, a sign of activity, no trouble with being frozen, and a readable error.
 | `bluetooth.py`, `sound.py`, `tv.py` | Pairing, sound outputs, the TV over HDMI (CEC) |
 | `github.py`, `library.py`, `platforms.py` | Finding, installing and starting games |
 | `health.py` | Temperature, processor, memory, power and batteries |
+| `account.py` | Signing in to GitHub for private games |
+| `button.py` | The power button on GPIO3. Does nothing when there isn't one |
 | `wifi.py` | Finding and joining Wi-Fi networks, with `nmcli` |
 | `system.py`, `rescue.py`, `run.sh` | Updates, restarting, and updating before the app opens |
 
