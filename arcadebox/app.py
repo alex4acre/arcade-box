@@ -16,6 +16,7 @@ from .paths import APP_DIR, controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
 from .sdk.arcade_input import ACTIONS, EXTRAS, Controls, built_in, input_active, load_mappings
+from .sdk.arcade_motion import Counter, Motion
 
 W, H = 640, 360
 CHECK_EVERY = 6 * 60 * 60     # seconds between looks for a new Arcade Box
@@ -25,6 +26,7 @@ ROWS, ROW_H, LIST_TOP = 8, 30, 60
 INTERNET = "Wi-Fi and updates"
 ROW_ICONS = {"Games": "games", "Controllers": "controller", "Sound": "sound", INTERNET: "wifi",
              "Sleep, TV and start": "sleep", "This Pi": "pi", "Exit to desktop": "exit", "Shut down": "power"}
+FASTEST = 1000      # degrees per second, at the end of the bar in Stroke test
 QUIET = 0.25        # seconds between pictures while nothing happens
 LETTERS = ["abcdefghij", "klmnopqrst", "uvwxyz-", "0123456789"]
 SLEEP_TIMES = (5, 10, 15, 30, 60)   # minutes
@@ -150,6 +152,7 @@ class App:
         self.tv_quiet_until = 0
         self.health = health.Monitor()
         self.show_health = False
+        self.motion = None          # the stroke test, while it's open
         self.viewing = None         # whose buttons Controller setup shows
         self.view_custom = False
         self.power_problem = ""
@@ -353,7 +356,8 @@ class App:
 
     def draw(self):
         self.drawn_at = time.monotonic()
-        games = not (self.typing is not None or self.viewing or self.show_health or self.in_system)
+        page = self.typing is not None or self.viewing or self.show_health or self.motion
+        games = not (page or self.in_system)
         if not games:
             self.screen.blit(self.plain, (0, 0))
         if self.typing is not None:
@@ -362,11 +366,13 @@ class App:
             self.draw_mapping()
         elif self.show_health:
             self.draw_health()
+        elif self.motion:
+            self.draw_strokes()
         elif self.in_system:
             self.draw_system()
         else:
             self.draw_shelf()
-        if games or self.in_system and not (self.typing is not None or self.viewing or self.show_health):
+        if not page:
             self.draw_corner()
         hints = self.hints()
         if self.dialog:
@@ -436,6 +442,8 @@ class App:
             return [("A", "Choose"), ("B", "Cancel")]
         if self.show_health:
             return [("B", "Back")]
+        if self.motion:
+            return [("A", "Start again"), ("B", "Back")]
         if self.viewing:
             _, standard, custom = self.viewed()
             return ([("Stick", "Standard or custom")] if standard else []) + [("A", "Use this" if not self.view_custom else "Use or change" if custom else "Set up buttons"), ("B", "Back")]
@@ -610,6 +618,7 @@ class App:
                 ("Other people's games", str(len(self.others) or "None"), self.choose_sources)]),
             "Controllers": (f"{playing or 'None'} connected", [
                 *self.bluetooth_rows(), ("Controller setup", "", self.choose_setup), *self.player_rows(),
+                ("Stroke test", "", self.open_strokes),
                 *((self.battery_name(b), "Charging" if b.charging else f"Battery: {health.WORDS[b.level].lower()}",
                    self.open_health) for b in self.health.batteries)]),
             "Sound": (found[0] if found else "", self.sound_rows()),
@@ -649,6 +658,7 @@ class App:
     def fall_asleep(self):
         """Black screen, and as little work as possible, until someone presses a button."""
         music.stop()
+        self.close_strokes()
         self.asleep = time.monotonic()
         self.sleep_update_at = self.asleep + UPDATE_ASLEEP_AFTER
         self.say("")
@@ -1099,6 +1109,54 @@ class App:
             return guid[18:20] + guid[16:18]        # it's stored back to front
         same = [i for i, p in enumerate(self.controls.players) if p.connected and product(p.stick) == battery.product]
         return battery.name + (f" (player {same[0] + 1})" if len(same) == 1 else "")
+
+    def open_strokes(self):
+        self.say("")
+        self.motion, self.last_strokes = Motion(), {}
+
+    def close_strokes(self):
+        """The sensors are only read while somebody looks: a swing never wakes Arcade Box."""
+        if self.motion:
+            self.motion.close()
+            self.motion = None
+
+    def handle_strokes(self, again, leave):
+        if leave:
+            return self.close_strokes()
+        self.motion.update()
+        for arm in self.motion.arms:
+            if again:
+                arm.count = 0
+                self.last_strokes.clear()
+            if arm.strokes:
+                self.last_strokes[arm.side] = arm.strokes[-1]
+                self.active_at = self.pressed_at = time.monotonic()     # that's playing too
+
+    def draw_strokes(self):
+        self.text("Stroke test", 28, 22, 34)
+        self.text("Wrist straps on, and room around you!", 28, 54, 18, DIM)
+        for i, side in enumerate(("left", "right")):
+            x, arm = 28 + i * 298, self.motion.left if side == "left" else self.motion.right
+            self.paint.rect(PANEL, (x, 80, 286, 206), 12)
+            if arm and arm.swinging:
+                self.paint.rect(ACCENT, (x, 80, 286, 206), 12, 2)
+            self.text(f"{side.capitalize()} arm", x + 143, 92, 22, TEXT if arm else DIM, center=True)
+            if not arm:
+                self.wrapped("This user of the Pi may not read its motion sensor." if self.motion.refused else
+                             f"Press a button on the {side} Joy-Con to connect it.", x + 143, 168, 220, 22, center=True)
+                continue
+            self.text(str(arm.count), x + 143, 136, 90, ACCENT if arm.swinging else TEXT, center=True)
+            # How fast it turns now, with a mark where a stroke begins
+            self.paint.rect(LINE, (x + 20, 218, 246, 10), 5)
+            part = min(1, arm.speed / FASTEST)
+            if part > 0.04:
+                self.paint.rect(GOOD if arm.speed > Counter.START else DIM, (x + 20, 218, 246 * part, 10), 5)
+            self.paint.rect(TEXT, (x + 20 + 246 * Counter.START / FASTEST, 214, 2, 18))
+            last = self.last_strokes.get(side)
+            self.text(f"{last.degrees:.0f}\u00b0 in {last.seconds:.1f} seconds" if last else "Swing it like you're swimming",
+                      x + 143, 238, 22, center=True)
+            seconds = max(1, time.monotonic() - arm.since)
+            self.text(f"{arm.samples / seconds:.0f} readings a second", x + 143, 262, 18, DIM, center=True)
 
     def draw_health(self):
         self.text("This Pi", 28, 22, 34)
@@ -1850,6 +1908,8 @@ class App:
             if a or b or self.controls.pressed("menu"):
                 self.show_health = False
             return
+        if self.motion:
+            return self.handle_strokes(a, b or self.controls.pressed("menu"))
         if self.viewing:
             return self.handle_mapping(x, y, a, b)
         if self.controls.pressed("menu"):
@@ -1982,7 +2042,7 @@ class App:
         now = time.monotonic()
         if events or self.controls.changed or self.controls.x or self.controls.y:
             self.lively_at = now
-        return bool(self.job or self.viewing or now - self.lively_at < 0.5 or now - self.drawn_at >= QUIET
+        return bool(self.job or self.viewing or self.motion or now - self.lively_at < 0.5 or now - self.drawn_at >= QUIET
                     or self.message is not self.said)
 
     def run(self):

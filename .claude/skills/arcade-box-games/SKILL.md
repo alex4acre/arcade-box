@@ -28,7 +28,7 @@ To change Arcade Box itself, or to know what happens around a game (starting, sl
 the TV, updates), read `references/arcade-box.md`.
 
 For a game played by moving the Joy-Con (swimming, swinging, tilting), read `references/motion.md` first.
-Arcade Box can't do that yet, and it has to be tried on the Pi before building a game on it.
+Arcade Box reads the motion and counts strokes, but it has to be tried on the Pi before building a game on it.
 
 ## Don't shrink the game to fit
 

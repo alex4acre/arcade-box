@@ -50,6 +50,9 @@ controller, use a keyboard to get there. After that, pressing a button on a
 paired controller reconnects it, also after the Pi restarts. The Pi can't wake a
 sleeping controller by itself. **System > Controllers > Remove a controller** unpairs one.
 
+**System > Controllers > Stroke test** counts how often you swing each Joy-Con, for games you play
+by moving. Swinging one in such a game keeps Arcade Box awake, but only a button wakes it up.
+
 **System > Sleep, TV and start** turns the screen black after a while without a
 button, and lets Bluetooth controllers sleep too. Any button on a controller or
 the keyboard wakes it, though a Bluetooth controller needs a few seconds. The Pi

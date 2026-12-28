@@ -39,6 +39,7 @@ MENU, a sign of activity, no trouble with being frozen, and a readable error.
 | `app.py`, `shelves.py`, `icons.py`, `music.py` | The screens, the games on them, their pictures, the menu music |
 | `play.py`, `watcher.py`, `blackout.py` | Running a game, leaving it, sleeping in it |
 | `sdk/arcade_input.py`, `joycon.py` | Controllers and their buttons, and the picture in Controller setup |
+| `sdk/arcade_motion.py` | Swinging a Joy-Con, for games and **Controllers > Stroke test**. Keeps it awake, but never wakes it |
 | `bluetooth.py`, `sound.py`, `tv.py` | Pairing, sound outputs, the TV over HDMI (CEC) |
 | `github.py`, `library.py`, `platforms.py` | Finding, installing and starting games |
 | `health.py` | Temperature, processor, memory, power and batteries |

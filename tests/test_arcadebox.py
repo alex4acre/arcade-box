@@ -2,6 +2,7 @@ import base64
 import errno
 import io
 import json
+import math
 import os
 import struct
 import subprocess
@@ -22,6 +23,7 @@ from arcadebox.app import App
 from arcadebox.paths import controls_file
 from arcadebox.platforms import PLATFORMS
 from arcadebox.play import play
+from arcadebox.sdk import arcade_input, arcade_motion
 from arcadebox.sdk.arcade_input import ACTIONS, EXTRAS, Controls, built_in
 
 GOOD = {"name": "Good Game", "type": "pygame"}
@@ -1146,8 +1148,8 @@ def test_a_picture_for_every_controller(app, stick, monkeypatch):
         assert plain.get_buffer().raw != joycon_picture.picture(s, built_in(s), app.fonts).get_buffer().raw, "lights up"
         s.buttons[2] = 0
         numbers = {source[1] for source in built_in(s).values() if source[0] == "button"}
-        assert numbers <= set(joycon_picture.SHAPES[joycon_picture.side(s)])
-        assert {*joycon_picture.SHAPES[joycon_picture.side(s)], joycon_picture.STICK[joycon_picture.side(s)]} == set(range(11))
+        assert numbers <= set(joycon_picture.SHAPES[arcade_input.side_of(s)])
+        assert {*joycon_picture.SHAPES[arcade_input.side_of(s)], joycon_picture.STICK[arcade_input.side_of(s)]} == set(range(11))
         # Every button and direction in a strange place still draws
         joycon_picture.picture(s, {a: ["button", i] for i, a in enumerate(ACTIONS + EXTRAS[:4])}, app.fonts)
     app.choose_setup()
@@ -1726,6 +1728,166 @@ def test_draws_less_when_nothing_happens(app, stick, monkeypatch):
     stick.buttons[13], app.lively_at, app.drawn_at = 0, 0, time.monotonic() - 1
     app.frame()
     assert drawn, "the clock goes on"
+
+
+class FakeSensors:
+    """Motion sensors of Joy-Cons, made of named pipes."""
+
+    def __init__(self, folder, monkeypatch):
+        self.folder, self.pipes, self.times = folder, {}, {}
+        monkeypatch.setattr(arcade_motion, "find", lambda: {str(folder / name): name for name in self.pipes})
+
+    def connect(self, name):
+        os.mkfifo(self.folder / name)
+        self.pipes[name], self.times[name] = os.open(self.folder / name, os.O_RDWR | os.O_NONBLOCK), 2 ** 32 - 500000
+
+    def send(self, name, *events):
+        for event in events:
+            os.write(self.pipes[name], arcade_motion.EVENT.pack(0, 0, *event))
+
+    def turn(self, name, speeds):
+        """One reading each, 5 milliseconds apart."""
+        for speed in speeds:
+            self.times[name] += 5000
+            at = (self.times[name] + 2 ** 31) % 2 ** 32 - 2 ** 31       # 32 bits, like the real one
+            self.send(name, (4, 5, at), (3, 3, int(speed * 14247)), (3, 2, 4096), (0, 0, 0))
+
+
+SWING = [500 * math.sin(math.pi * i / 100) for i in range(101)] + [0] * 40
+LEFT, RIGHT = "Nintendo Switch Left Joy-Con IMU", "Nintendo Switch Right Joy-Con (IMU)"
+
+
+@pytest.fixture
+def sensors(tmp_path, monkeypatch):
+    found = FakeSensors(tmp_path, monkeypatch)
+    yield found
+    for pipe in found.pipes.values():
+        os.close(pipe)
+
+
+def test_finds_motion_sensors(tmp_path, monkeypatch):
+    listing = tmp_path / "devices"
+    listing.write_text("".join(f'I: Bus=0005 Vendor=057e\nN: Name="{name}"\nU: Uniq=aa:bb\nH: Handlers=event{i} js{i} \n\n'
+                               for i, name in enumerate(["Nintendo Switch Left Joy-Con", LEFT, RIGHT, "Sony Motion Sensors"])))
+    monkeypatch.setattr(arcade_motion, "DEVICES", str(listing))
+    assert arcade_motion.find() == {"/dev/input/event1": LEFT, "/dev/input/event2": RIGHT}
+    monkeypatch.setattr(arcade_motion, "DEVICES", str(tmp_path / "none"))
+    assert arcade_motion.find() == {}
+
+
+def test_motion_sensors_are_no_players(monkeypatch):
+    names = ["Nintendo Switch Left Joy-Con", LEFT, RIGHT, "Nintendo Switch Left Joy-Con IMU (Grip)", "Pro Controller"]
+    monkeypatch.setattr(pygame.joystick, "get_count", lambda: len(names))
+    monkeypatch.setattr(pygame.joystick, "Joystick", lambda i: SimpleNamespace(get_name=lambda: names[i]))
+    assert [s.get_name() for s in arcade_input.open_sticks()] == [names[0], names[4]]
+
+
+def test_strokes(sensors):
+    sensors.connect(LEFT)
+    motion = arcade_motion.Motion()
+    motion.update()
+    assert motion.left and not motion.right
+    sensors.turn(LEFT, SWING)
+    motion.update()
+    [stroke] = motion.left.strokes
+    assert 120 < stroke.degrees < 170 and 0.3 < stroke.seconds < 0.6 and motion.left.accel == [0, 0, 1]
+    motion.update()
+    assert motion.left.strokes == [] and motion.left.count == 1
+    for other in ([600] * 10 + [0] * 60, [100] * 150, [400] * 400 + [0] * 60):  # a flick, carrying it, waving about
+        for i in range(0, len(other), 50):
+            sensors.turn(LEFT, other[i:i + 50])
+            motion.update()
+    assert motion.left.count == 1
+    sensors.send(LEFT, (0, 3, 0), (3, 3, 14247 * 2000), (0, 0, 0))      # some got lost
+    motion.update()
+    assert motion.left.speed < 10
+    sensors.connect(RIGHT)
+    motion._looked_at = None
+    motion.update()
+    assert motion.right
+    del sensors.pipes[LEFT]
+    motion._looked_at = None
+    motion.update()
+    assert not motion.left and motion.right
+    motion.close()
+
+
+def test_strokes_from_before_sleeping_are_forgotten(sensors):
+    sensors.connect(LEFT)
+    motion = arcade_motion.Motion()
+    motion.update()
+    sensors.turn(LEFT, SWING)
+    motion._updated_at -= 60
+    motion.update()
+    assert motion.left.strokes == [] and motion.left.count == 0
+    sensors.turn(LEFT, SWING)
+    motion.update()
+    assert motion.left.count == 1
+    motion.close()
+
+
+def test_strokes_count_as_playing(sensors, stick, tmp_path, monkeypatch):
+    pygame.display.init()
+    pygame.display.set_mode((10, 10))
+    active = tmp_path / "active"
+    monkeypatch.setenv("ARCADE_ACTIVE_FILE", str(active))
+    sensors.connect(LEFT)
+    controls = Controls()
+    motion = arcade_motion.Motion(controls)
+    motion.update()
+    active.unlink()
+    controls._active_at = None
+    sensors.turn(LEFT, [30] * 100)      # it only lies there, or somebody carries it
+    motion.update()
+    assert not active.exists()
+    sensors.turn(LEFT, SWING)
+    motion.update()
+    assert active.exists()
+    motion.close()
+
+
+def test_whose_arm(sensors, monkeypatch):
+    pygame.display.init()
+    pygame.display.set_mode((10, 10))
+    sticks = [joycon("right"), joycon("left")]
+    monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: sticks)
+    sensors.connect(LEFT)
+    sensors.connect(RIGHT)
+    controls = Controls()
+    motion = arcade_motion.Motion(controls)
+    motion.update()
+    assert [motion.of(p) for p in controls.players] == [motion.right, motion.left, None, None]
+    motion.close()
+
+
+def test_stroke_test(app, stick, sensors, monkeypatch):
+    sensors.connect(LEFT)
+    open_row(app, stick, "Stroke test")
+    app.frame()
+    app.active_at = app.pressed_at = 0
+    monkeypatch.setattr(app, "sleep_on", False)
+    sensors.turn(LEFT, SWING)
+    app.frame()
+    assert app.motion.left.count == 1 and app.active_at and app.pressed_at, "swinging keeps it awake"
+    press(app, stick, 0)
+    assert app.motion.left.count == 0
+    press(app, stick, 1)
+    assert app.motion is None and app.in_system
+
+
+def test_strokes_dont_wake_it(app, stick, sensors):
+    sensors.connect(LEFT)
+    open_row(app, stick, "Stroke test")
+    app.frame()
+    app.fall_asleep()
+    assert app.motion is None
+    app.settled_at = 0
+    for _ in range(3):
+        sensors.turn(LEFT, SWING)
+        app.frame()
+    assert app.asleep
+    press(app, stick, 0)
+    assert not app.asleep
 
 
 def test_only_connected_controllers_are_disconnected(monkeypatch):

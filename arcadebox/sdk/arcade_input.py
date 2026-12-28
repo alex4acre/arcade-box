@@ -19,6 +19,8 @@ controls listens to every controller at once. For two players, ask each one:
     two.x, two.y, two.pressed("a"), two.held("b")
     two.connected                           # is there a second controller?
 
+For games you play by swinging a Joy-Con, see arcade_motion.py.
+
 On a keyboard, player 2 moves with I J K L, and U and O are A and B.
 Arcade Box makes this file available to every game it starts.
 """
@@ -98,16 +100,22 @@ def load_mappings(path):
         return {}
 
 
+def is_sensor(name):
+    """Is this a motion sensor, going by its name? "... IMU" or "... (IMU)", depending on the kernel."""
+    name = name.lower()
+    return "imu" in name.replace("(", " ").replace(")", " ").split() or "motion sensor" in name
+
+
 def open_sticks():
     """Every connected controller, leaving out motion sensors."""
     sticks = []
     for i in range(pygame.joystick.get_count()):
         try:
             stick = pygame.joystick.Joystick(i)
-            name = stick.get_name().lower()
+            name = stick.get_name()
         except pygame.error:
             continue
-        if "imu" not in name.split() and "motion sensor" not in name:
+        if not is_sensor(name):
             sticks.append(stick)
     return sticks
 
@@ -120,6 +128,11 @@ def built_in(stick):
     if guid[8:12] == "7e05" and guid[28:30] != "68" and stick.get_numbuttons() == 11:
         return {"0620": JOYCON_LEFT, "0720": JOYCON_RIGHT}.get(guid[16:20])
     return None
+
+
+def side_of(stick):
+    """Whether it's a "left" or a "right" Joy-Con, or None."""
+    return {id(JOYCON_LEFT): "left", id(JOYCON_RIGHT): "right"}.get(id(built_in(stick)))
 
 
 def input_active(stick, source):
@@ -208,6 +221,8 @@ class Controls(Buttons):
                     f.write(str(now))
             except OSError:
                 pass
+
+    still_playing = _tell_active        # for players who do something else than pressing buttons
 
     def reload(self):
         """Look again for controllers and their saved setup."""

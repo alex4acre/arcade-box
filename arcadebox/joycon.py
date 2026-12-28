@@ -2,7 +2,7 @@
 import pygame
 
 from .look import K, Painter
-from .sdk.arcade_input import JOYCON_LEFT, JOYCON_RIGHT, built_in, input_active
+from .sdk.arcade_input import built_in, input_active, side_of
 
 W, H = 600, 190
 BODY = pygame.Rect(80, 32, 440, 132)
@@ -29,14 +29,10 @@ SHELL, EDGE, DARK, LIGHT, LINE = (48, 54, 78), (112, 120, 156), (20, 23, 36), (2
 USED, DOWN = (255, 200, 72), (92, 216, 146)
 
 
-def side(stick):
-    return {id(JOYCON_LEFT): "left", id(JOYCON_RIGHT): "right"}.get(id(built_in(stick)))
-
-
 def picture(stick, mapping, fonts):
     """mapping: {action: source}. Only the buttons that do something, with their names around it.
     What's pressed right now lights up."""
-    which, standard = side(stick), built_in(stick)
+    which, standard = side_of(stick), built_in(stick)
     does = {source[1]: action for action, source in mapping.items() if source[0] == "button"}
     found = pygame.Surface((W * K, H * K), pygame.SRCALPHA)
     paint = Painter(found)
