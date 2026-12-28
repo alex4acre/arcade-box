@@ -68,7 +68,7 @@ keeps it fast. Don't draw at 1920 x 1080.
   screens too, and leave every loop when `controls.quit` is set. A loop that
   forgets it can't be left.
 - Don't read `pygame.joystick` or the keyboard yourself. `Controls` knows how each
-  Joy-Con is held and set up.
+  Joy-Con is held and set up. It doesn't read motion yet: see `motion.md`.
 - `Controls` also tells Arcade Box that somebody is playing. A game without it never sleeps.
 
 ## Pausing, sleeping and leaving

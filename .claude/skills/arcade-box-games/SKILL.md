@@ -1,6 +1,6 @@
 ---
 name: arcade-box-games
-description: "Build, port, fix or check games for Arcade Box, the user's Raspberry Pi game launcher that installs games from their GitHub (alex4acre/arcade-box) and plays MakeCode Arcade and Pygame games with Joy-Cons. Use this whenever the user wants to make or change a game for their arcade, Pi, TV or Joy-Cons, mentions Arcade Box, MakeCode Arcade, pxt.json, Santa Dash, Cryptid Clash, Poppy's Adventure or Brick Bro, asks why a game doesn't show up, won't install, 'can't convert' or crashes on the Pi, or wants the converter to support something new. Use it too for changes to Arcade Box itself: its menus, controllers, sound, sleep, TV or updates. Also use it when they ask for 'a game' for the kids without saying what it should run on, before choosing a web page or another engine."
+description: "Build, port, fix or check games for Arcade Box, the user's Raspberry Pi game launcher that installs games from their GitHub (alex4acre/arcade-box) and plays MakeCode Arcade and Pygame games with Joy-Cons. Use this whenever the user wants to make or change a game for their arcade, Pi, TV or Joy-Cons, mentions Arcade Box, MakeCode Arcade, pxt.json, Santa Dash, Cryptid Clash, Poppy's Adventure or Brick Bro, asks why a game doesn't show up, won't install, 'can't convert' or crashes on the Pi, or wants the converter to support something new. Use it for motion games too: swimming, swinging, tilting or shaking a Joy-Con. Use it too for changes to Arcade Box itself: its menus, controllers, sound, sleep, TV or updates. Also use it when they ask for 'a game' for the kids without saying what it should run on, before choosing a web page or another engine."
 ---
 
 # Games for Arcade Box
@@ -26,6 +26,9 @@ games the kids will edit, and Pygame suits everything else.
 
 To change Arcade Box itself, or to know what happens around a game (starting, sleeping,
 the TV, updates), read `references/arcade-box.md`.
+
+For a game played by moving the Joy-Con (swimming, swinging, tilting), read `references/motion.md` first.
+Arcade Box can't do that yet, and it has to be tried on the Pi before building a game on it.
 
 ## Don't shrink the game to fit
 
