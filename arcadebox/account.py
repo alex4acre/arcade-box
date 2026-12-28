@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from .paths import data_dir, read_json, write_json
 
 # Of the GitHub App (see README). Not a secret. Without one, there's no signing in.
-CLIENT_ID = ""
+CLIENT_ID = "Iv23liYLgpubxVmKNIoo"
 SITE = "https://github.com/login"
 DEVICE_PAGE = "github.com/login/device"
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"

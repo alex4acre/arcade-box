@@ -1049,11 +1049,11 @@ def test_greyed_out_without_bluetooth(app, stick, monkeypatch):
     while not app.bluetooth[0] and time.monotonic() < deadline:
         app.check_bluetooth()
         app.frame()
-    assert [r[1] for r in all_rows(app)[2:4]] == ["Not available"] * 2
+    assert [r[1] for r in app.categories()["Controllers"][1][:2]] == ["Not available"] * 2
     press(app, stick, 0)
     assert app.message[0] == "This Pi has no Bluetooth"
     app.bluetooth = "", 0
-    assert [r[1] for r in all_rows(app)[2:4]] == ["Bluetooth", "None paired"]
+    assert [r[1] for r in app.categories()["Controllers"][1][:2]] == ["Bluetooth", "None paired"]
 
 
 JOYCONS = {"left": "050000007e0500000620000001800000", "right": "050000007e0500000720000001800000"}
@@ -2069,6 +2069,7 @@ def test_sign_in_that_doesnt_work(monkeypatch, answer, words):
 
 
 def test_sign_in_on_the_tv(app, stick, monkeypatch):
+    monkeypatch.setattr(account, "CLIENT_ID", "")
     assert "Private games" not in [r[0] for r in all_rows(app)], "it needs an id from GitHub first"
     monkeypatch.setattr(account, "CLIENT_ID", "id1")
     monkeypatch.setattr(account, "start", lambda: account.Code("AB12-CD34", "d", 0, 0))

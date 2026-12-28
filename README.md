@@ -259,7 +259,7 @@ Run the tests with `python3 -m pytest` (needs `pytest` and a display, or
 
 ## Setting up the sign-in
 
-Private games need Arcade Box to be registered with GitHub, once:
+This copy is registered already. For a copy of your own, register it with GitHub once:
 
 1. On GitHub, open **Settings > Developer settings > GitHub Apps > New GitHub App**.
 2. Give it a name, and this repository's address as the homepage.
