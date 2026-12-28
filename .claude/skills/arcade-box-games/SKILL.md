@@ -128,7 +128,7 @@ work per frame. More than about 3 ms here is a warning.
   either a sprite of its hero (up to 64x64, see-through background) or a 4:3 screenshot. Without
   one, Arcade Box picks the best sprite in a MakeCode game's code. A game drawn only with
   rectangles has none, so it shows its initials until it's been played.
-- If the game needs a new Arcade Box, the user has to do **System > Updates > Update and
+- If the game needs a new Arcade Box, the user has to do **System > Wi-Fi and updates > Update and
   restart** first. Tell them.
 
 ## When a game doesn't show up or work

@@ -25,7 +25,7 @@ MENU, a sign of activity, no trouble with being frozen, and a readable error.
 
 - **Games**: Left/Right a game, Up/Down whose games, A what to do with it, B look for new games,
   MENU opens System, held for 3 seconds sleeps.
-- **System**: Games, Controllers, Sound, Updates, Sleep TV and start, This Pi, Exit to desktop, Shut down. That's 8
+- **System**: Games, Controllers, Sound, Wi-Fi and updates, Sleep TV and start, This Pi, Exit to desktop, Shut down. That's 8
   rows, all that fits, so **Shut down** stays visible. A new setting goes inside a category.
 - `App` in `app.py` draws on 640 x 360. A setting is a row `(label, note, action[, color])` in `categories()`. Slow work goes
   through `start_job`, which shows Bigfoot. Messages go through `say`, choices through `open_dialog`.
@@ -40,6 +40,7 @@ MENU, a sign of activity, no trouble with being frozen, and a readable error.
 | `bluetooth.py`, `sound.py`, `tv.py` | Pairing, sound outputs, the TV over HDMI (CEC) |
 | `github.py`, `library.py`, `platforms.py` | Finding, installing and starting games |
 | `health.py` | Temperature, processor, memory, power and batteries |
+| `wifi.py` | Finding and joining Wi-Fi networks, with `nmcli` |
 | `system.py`, `rescue.py`, `run.sh` | Updates, restarting, and updating before the app opens |
 
 Settings, saves and logs are in `~/.local/share/arcade-box`. `ARCADE_BOX_HOME` moves that, for testing.

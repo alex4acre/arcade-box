@@ -21,7 +21,7 @@ cd arcade-box
 ```
 
 **Update ready** appears at the top of the screen when there's a new version.
-Choose **System > Updates > Update and restart** to download it, install anything it
+Choose **System > Wi-Fi and updates > Update and restart** to download it, install anything it
 needs and start it. If your Pi asks for a password for `sudo`, Arcade Box tells
 you to run `./install.sh` in a terminal to finish.
 
@@ -29,7 +29,7 @@ It also updates by itself: every few hours while it sleeps, and the first time i
 opens after the Pi starts, before anything else. So if a version ever won't open,
 turn the Pi off and on: once the fix is on GitHub, that installs it. Any button skips
 the look. For this, turn on **System > Sleep, TV and start > Start when the Pi turns
-on**. **System > Updates > Update automatically** turns both off.
+on**. **System > Wi-Fi and updates > Update automatically** turns both off.
 
 **System > Games > Other people's games** adds up to six more places to look: a GitHub
 name for all of someone's games, or `name/repository` for one. Their MakeCode
@@ -83,7 +83,12 @@ look again** there, with the TV on; `~/.local/share/arcade-box/logs/sound.log` h
 music**: Quiet, Medium, Loud or Off. It stops while you play. MakeCode games
 with songs also have **Music** in their pause menu.
 
-**System > Updates > Automatic Pi updates** keeps the operating system up to date. The
+**System > Wi-Fi and updates > Wi-Fi** lists the networks in reach, and A joins one. Type its
+password with the controller or a keyboard. The Pi remembers it, so next time it connects by
+itself. If a new network doesn't work, it goes back to the one it was on. Networks that want a
+user name too, or a web page to sign in, need the desktop.
+
+**System > Wi-Fi and updates > Automatic Pi updates** keeps the operating system up to date. The
 Pi installs updates by itself about once a day, with Debian's
 `unattended-upgrades`, even when Arcade Box is closed. You can choose whether it
 restarts at 4 AM when an update needs that. If your Pi wants a password, Arcade

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pygame
 import pytest
 
-from arcadebox import app as app_module
+from arcadebox import app as app_module, wifi
 from arcadebox import bluetooth, github, health, library, rescue, sound, system, tv
 from arcadebox import joycon as joycon_picture
 from arcadebox.app import App
@@ -334,6 +334,9 @@ def test_two_players_on_a_keyboard(monkeypatch):
 
 # --- the app ---------------------------------------------------------------
 
+REAL_WIFI_STATUS = wifi.status
+
+
 @pytest.fixture
 def app(monkeypatch, stick):
     monkeypatch.setattr(system, "guess_github_user", lambda: "me")
@@ -343,6 +346,7 @@ def app(monkeypatch, stick):
     monkeypatch.setattr(bluetooth, "disconnect_controllers", lambda: None)
     monkeypatch.setattr(tv, "devices", lambda: [])
     monkeypatch.setattr(sound, "status", lambda: ([], "No sound here"))
+    monkeypatch.setattr(wifi, "status", lambda: wifi.Status("No Wi-Fi here"))
     FakeGitHub(monkeypatch)
     controls_file().parent.mkdir(exist_ok=True)
     controls_file().write_text(json.dumps({"joycon": {
@@ -1986,6 +1990,140 @@ def test_missing_hdmi_sound(app, monkeypatch, home):
     assert app.saved_sound["name"] == "TV (HDMI)"
     monkeypatch.setattr(sound, "screen_connected", lambda: False)
     assert "TV on?" in sound.why_no_hdmi()
+
+
+# --- Wi-Fi -----------------------------------------------------------------
+
+class FakeNmcli:
+    """Answers like the real one, for a house, a neighbour and a cafe."""
+
+    def __init__(self, monkeypatch):
+        self.passwords = {"My House: 5G": "correct horse", "Next door": "secret123", "Caf\u00e9": ""}
+        self.saved, self.now, self.ran, self.radio = {"old-id": "My House: 5G"}, "old-id", [], "enabled"
+        monkeypatch.setattr(wifi, "_nmcli", self)
+        monkeypatch.setattr(wifi.shutil, "which", lambda name: "/usr/bin/" + name)
+
+    def __call__(self, *args, timeout=30, typed=""):
+        self.ran.append(args)
+        text = " ".join(args)
+        if text.endswith("DEVICE,TYPE,STATE device"):
+            return True, "wlan0:wifi:connected\nlo:loopback:unmanaged\neth0:ethernet:unavailable\n"
+        if "wifi list" in text:
+            here = self.saved.get(self.now)
+            return True, (f"{'*' if here == 'My House: 5G' else ' '}:48:WPA2:My House\\: 5G\n :81:WPA2:My House\\: 5G\n"
+                          f"{'*' if here == 'Next door' else ' '}:60:WPA1 WPA2:Next door\n :44::Caf\u00e9\n :90:WPA2:\n"
+                          " :30:WPA2 802.1X:School\n")
+        if text.endswith("connection show"):
+            return True, "".join(f"{uuid}:802-11-wireless\n" for uuid in self.saved) + "x:loopback\n"
+        if "wireless.ssid" in text:
+            return True, self.saved[args[-1]] + "\n"
+        if "CON-UUID" in text:
+            return True, self.now + "\n"
+        if "connection delete" in text:
+            del self.saved[args[-1]]
+            return True, ""
+        if "connection up" in text:
+            self.now = args[-1]
+            return True, ""
+        if "wifi connect" in text:
+            name = args[args.index("connect") + 1]
+            assert not self.passwords[name] or self.passwords[name] not in text, "other programs could see it"
+            self.now = f"id-{len(self.ran)}"
+            self.saved[self.now] = name
+            return (True, "") if typed == self.passwords[name] else (False, "Error: Secrets were required, but not provided.")
+        if text.endswith("radio wifi"):
+            return True, self.radio
+        if text == "radio wifi on":
+            self.radio = "enabled"
+            return True, ""
+        return True, "full\n"
+
+
+def test_wifi_names():
+    assert list(wifi._fields(" :81:WPA1 WPA2:My House\\: 5G \\\\ up\n:x\na::b:\n")) == [
+        [" ", "81", "WPA1 WPA2", "My House: 5G \\ up"], ["", "x"], ["a", "", "b", ""]]
+
+
+def test_wifi_networks(monkeypatch):
+    nmcli = FakeNmcli(monkeypatch)
+    house, door, cafe, school = wifi.networks()
+    assert (house.name, house.signal, house.now, house.saved) == ("My House: 5G", 81, True, ["old-id"])
+    assert (door.name, door.saved, cafe.security, school.needs_account) == ("Next door", [], "", True)
+    assert wifi.status() == wifi.Status(name="My House: 5G")
+    with pytest.raises(wifi.WrongPassword):
+        wifi.connect(door, "wrong one")
+    assert nmcli.saved == {"old-id": "My House: 5G"} and nmcli.now == "old-id", "back to where it was"
+    assert wifi.connect(door, "secret123") == "" and wifi.status().name == "Next door"
+    assert wifi.connect(cafe) == ""
+    nmcli.radio = "disabled"
+    assert not wifi.status().on
+    wifi.turn_on()
+    assert wifi.status().on
+    monkeypatch.setattr(wifi.shutil, "which", lambda name: None)
+    assert "desktop" in wifi.status().problem
+
+
+def test_a_refused_wifi_change_isnt_a_wrong_password(monkeypatch):
+    def run(command, **_):
+        return SimpleNamespace(returncode=1, stdout="", stderr="sudo: a password is required" if command[0] == "sudo"
+                               else "Error: Not authorized to control networking.")
+    monkeypatch.setattr(wifi.subprocess, "run", run)
+    assert wifi._nmcli("connection", "up") == (False, "Error: Not authorized to control networking.")
+
+
+def test_choosing_a_wifi_network(app, stick, monkeypatch):
+    nmcli = FakeNmcli(monkeypatch)
+    monkeypatch.setattr(wifi, "status", REAL_WIFI_STATUS)
+
+    def choose(label):
+        app.row = next(i for i, r in enumerate(app.system_rows()) if r[0] == label)
+        press(app, stick, 0)
+        finish_job(app)
+
+    def key(name):
+        while not any(name in row for row in app.keys()):
+            app.cursor = [4, 0]
+            press(app, stick, 0)
+        app.cursor = next([r, row.index(name)] for r, row in enumerate(app.keys()) if name in row)
+        press(app, stick, 0)
+
+    open_row(app, stick, "Wi-Fi")
+    finish_job(app)
+    assert [r[:2] for r in app.system_rows()] == [
+        ("< Back", "Wi-Fi"), ("My House: 5G", "Connected"), ("Next door", "Good"), ("Caf\u00e9", "No password   Good"),
+        ("School", "Weak"), ("Look again", "")]
+    choose("My House: 5G")
+    assert "now" in app.message[0]
+    choose("School")
+    assert "user name" in app.message[0]
+    choose("Next door")
+    key("Cancel")
+    assert app.typing is None and app.networks
+    choose("Next door")
+    key("s")
+    key("Done")
+    assert app.typing == "s" and "8" in app.typing_title
+    app.typing = "secret124"
+    key("Done")
+    finish_job(app)
+    assert app.typing == "secret124" and nmcli.now == "old-id", "only one letter to fix"
+    press(app, stick, 1)
+    key("3")
+    key("Done")
+    finish_job(app)
+    assert app.message[0] == "Connected to Next door." and app.typing is None and app.networks is None
+    assert app.system_rows()[1][:2] == ("Wi-Fi", "Next door") and app.row == 1
+
+    choose("Wi-Fi")
+    choose("My House: 5G")
+    app.dialog_row = 2      # forget it
+    press(app, stick, 0)
+    finish_job(app)
+    assert list(nmcli.saved.values()) == ["Next door"]
+    press(app, stick, 1)
+    assert app.networks is None and app.category == app_module.INTERNET
+    press(app, stick, 1)
+    assert app.category is None
 
 
 # --- the Pi's own updates --------------------------------------------------

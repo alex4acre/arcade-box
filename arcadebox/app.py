@@ -8,7 +8,7 @@ import time
 
 import pygame
 
-from . import bigfoot, bluetooth, github, health, icons, joycon, library, music, shelves, sound, system, tv
+from . import bigfoot, bluetooth, github, health, icons, joycon, library, music, shelves, sound, system, tv, wifi
 from .paths import APP_DIR, controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
@@ -21,6 +21,7 @@ CHECK_EVERY = 6 * 60 * 60     # seconds between looks for a new Arcade Box
 UPDATE_ASLEEP_AFTER, UPDATE_ASLEEP_EVERY = 60, 3 * 60 * 60    # and the same while asleep
 CHECK_GAMES_EVERY = 60 * 60   # and for new versions of the games
 ROWS, ROW_H, LIST_TOP = 8, 30, 60
+INTERNET = "Wi-Fi and updates"
 LETTERS = ["abcdefghij", "klmnopqrst", "uvwxyz-", "0123456789"]
 SLEEP_TIMES = (5, 10, 15, 30, 60)   # minutes
 WAKING = (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.JOYBUTTONDOWN, pygame.JOYDEVICEADDED)
@@ -57,7 +58,8 @@ class Job:
     def _run(self, work):
         try:
             self.results.put((work(self._progress), ""))
-        except (github.GitHubError, bluetooth.BluetoothError, sound.SoundError, system.PowerError) as e:
+        except (github.GitHubError, bluetooth.BluetoothError, sound.SoundError, system.PowerError,
+                wifi.WifiError) as e:
             self.results.put((None, str(e)))
         except Exception as e:  # Show it instead of waiting forever.
             self.results.put((None, f"Something went wrong: {e}"))
@@ -103,6 +105,7 @@ class App:
         self.typing = None      # the GitHub name or password while it's being typed
         self.adding = False     # is it somebody else's name being typed?
         self.use_password = None    # what to do with it, if it's a password
+        self.typing_title = ""      # for a Wi-Fi password, which shows while it's typed
         self.page = 0
         self.pi = system.pi_updates()
         self.cursor = [0, 0]
@@ -113,6 +116,8 @@ class App:
         self.check_at = 0
         self.bluetooth = "", 1  # what bluetooth.status() last said
         self.bluetooth_at = 0
+        self.wifi, self.wifi_at = None, 0       # what wifi.status() last said
+        self.networks = None    # the list of Wi-Fi networks, while it's open
         self.hdmi_missing = False
         self.sound = [], ""     # what sound.status() last said
         self.looking = None     # a quiet look for new versions of the games
@@ -474,6 +479,10 @@ class App:
 
     def system_rows(self):
         """What the System screen lists now: the categories, or what's in one."""
+        if self.networks is not None:
+            return [("< Back", "Wi-Fi", self.leave_category),
+                    *((n.name, self.network_note(n), lambda n=n: self.choose_network(n)) for n in self.networks),
+                    ("Look again", "", self.find_networks)]
         if self.category:
             return [("< Back", self.category, self.leave_category), *self.categories()[self.category][1]]
         return [
@@ -488,7 +497,7 @@ class App:
         """{name: (note, rows)}"""
         found = [o.name for o in self.sound[0] if o.chosen]
         playing = sum(p.connected for p in self.controls.players)
-        updates = [("Update and restart", "Ready" if self.update_ready else "", self.update_app),
+        updates = [self.wifi_row(), ("Update and restart", "Ready" if self.update_ready else "", self.update_app),
                    ("Update automatically", "On" if self.auto_update else "Off", self.toggle_auto_update)]
         if self.pi:
             updates.append(("Automatic Pi updates", "On" if self.pi.on else "Off", self.toggle_pi_updates))
@@ -505,7 +514,7 @@ class App:
                 *((self.battery_name(b), "Charging" if b.charging else f"Battery: {health.WORDS[b.level].lower()}",
                    self.open_health) for b in self.health.batteries)]),
             "Sound": (found[0] if found else "", self.sound_rows()),
-            "Updates": ("Ready" if self.update_ready else "", updates),
+            INTERNET: ("Update ready" if self.update_ready else updates[0][1], updates),
             "Sleep, TV and start": (f"Sleeps after {self.sleep_after} min" if self.sleep_on else "", [
                 ("Sleep mode", "On" if self.sleep_on else "Off", self.toggle_sleep),
                 ("Go to sleep after", f"{self.sleep_after} minutes", self.change_sleep) if self.sleep_on else
@@ -520,6 +529,9 @@ class App:
         self.say("")
 
     def leave_category(self):
+        if self.networks is not None:
+            self.networks, self.row = None, 1
+            return self.say("")
         if self.category:
             self.row = list(self.categories()).index(self.category)
         self.category = None
@@ -712,6 +724,93 @@ class App:
             self.say(problem or "The TV got the message. If it still didn't turn on, look for a setting on the TV "
                      "that lets devices turn it on.", BAD if problem else GOOD)
         self.start_job(work, done)
+
+    # --- Wi-Fi
+
+    def wifi_row(self):
+        now = self.wifi
+        if not now:
+            return "Wi-Fi", "Looking...", self.find_networks
+        if now.problem:
+            return "Wi-Fi", "Cable" if now.cable else "Not available", lambda: self.say(now.problem), DIM
+        if not now.on:
+            return "Wi-Fi", "Off", self.turn_on_wifi
+        return "Wi-Fi", now.name[:28] or ("Cable" if now.cable else "Not connected"), self.find_networks
+
+    @staticmethod
+    def network_note(network):
+        return "Connected" if network.now else ("Saved   " if network.saved else "" if network.security else
+                                                "No password   ") + network.strength
+
+    def turn_on_wifi(self):
+        def work(progress):
+            progress("Turning on Wi-Fi...")
+            wifi.turn_on()
+            time.sleep(4)       # it needs a moment before it sees any networks
+        self.start_job(work, lambda _: self.find_networks())
+
+    def find_networks(self):
+        def work(progress):
+            progress("Looking for Wi-Fi networks...")
+            now = wifi.status()
+            return now, wifi.networks() if now.on and not now.problem else []
+
+        def done(result):
+            self.wifi, found = result
+            if self.wifi.problem or not self.wifi.on:
+                return self.say(self.wifi.problem or "Wi-Fi is off. Press A to turn it on.", BAD)
+            self.networks, self.row = found, 1
+            if not found:
+                self.say("No networks found. Move the Pi closer to the Wi-Fi box, and look again.", BAD)
+        self.start_job(work, done)
+
+    def choose_network(self, network):
+        if network.now:
+            return self.say(f"The Pi is on {network.name} now.")
+        if network.needs_account:
+            return self.say("This one wants a user name too. Set it up in the desktop's network menu.", BAD)
+        if network.saved:
+            return self.open_dialog(network.name, [
+                ("Connect", lambda: self.connect_wifi(network)),
+                ("Type a new password", lambda: self.type_wifi_password(network)),
+                ("Forget this network", lambda: self.forget_network(network)), ("Cancel", lambda: None)])
+        if network.security:
+            return self.type_wifi_password(network)
+        self.open_dialog(f"{network.name}: no password", [
+            ("Connect", lambda: self.connect_wifi(network)), ("Cancel", lambda: None)])
+
+    def type_wifi_password(self, network, title="", start=""):
+        def use(password):
+            if not password:
+                return self.say("")
+            if len(password) < 8 and "WPA" in network.security:
+                return self.type_wifi_password(network, "It has at least 8 letters", password)
+            self.connect_wifi(network, password)
+        self.ask_password(use, title or f"Password for {network.name}", start)
+
+    def connect_wifi(self, network, password=None):
+        def work(progress):
+            progress(f"Connecting to {network.name}...")
+            try:
+                note, wrong = wifi.connect(network, password), False
+            except wifi.WrongPassword:
+                note, wrong = "", True
+            return note, wrong, wifi.status()
+
+        def done(result):
+            note, wrong, self.wifi = result
+            if wrong:       # what was typed stays, because it's a lot of work to type
+                return self.type_wifi_password(network, "Couldn't connect. Is this right?", password or "")
+            self.networks, self.row = None, 1
+            self.check_at = self.look_at = 0        # there may be news
+            self.say(f"Connected to {network.name}. {note}".strip(), BAD if note else GOOD)
+        self.start_job(work, done)
+
+    def forget_network(self, network):
+        def done(_):
+            network.saved = []
+            self.say(f"Forgot {network.name}.", GOOD)
+        self.start_job(lambda progress: wifi.forget(network), done)
 
     def choose_power(self):
         def go(restart):
@@ -932,10 +1031,12 @@ class App:
             self.text(label, W // 2, y + 6, 22, TEXT, 340, center=True)
 
     def draw_typing(self):
-        self.text("Your Pi's password" if self.use_password else "Their name, or name/repository" if self.adding
-                  else "GitHub name", W // 2, 24, 34, ACCENT, center=True)
+        self.text(self.typing_title or "Your Pi's password" if self.use_password else "Their name, or name/repository" if self.adding
+                  else "GitHub name", W // 2, 24, 34, ACCENT, W - 40, center=True)
         pygame.draw.rect(self.screen, PANEL, (120, 60, 400, 36), border_radius=6)
-        shown = "*" * min(len(self.typing), 30) if self.use_password else self.typing
+        shown = "*" * min(len(self.typing), 30) if self.use_password and not self.typing_title else self.typing
+        while self.fonts[26].size(shown)[0] > 360:      # the end is what's being typed
+            shown = shown[1:]
         self.text(shown + "_", 132, 68, 26, TEXT, 380)
         for r, keys in enumerate(self.keys()):
             for c, char in enumerate(keys):
@@ -1153,9 +1254,11 @@ class App:
     def edit_name(self):
         self.typing, self.cursor = self.user, [0, 0]
 
-    def ask_password(self, use):
+    def ask_password(self, use, title="", start=""):
+        """title: for a password that may show on the screen"""
         self.say("")
-        self.typing, self.cursor, self.page, self.use_password = "", [0, 0], 0, use
+        self.typing, self.cursor, self.page, self.use_password = start, [0, 0], 0, use
+        self.typing_title = title
 
     def stop_typing(self):
         self.typing = self.use_password = None
@@ -1168,7 +1271,7 @@ class App:
             letters = LETTERS[:2] + ["uvwxyz-_./"] + LETTERS[3:] if self.adding else LETTERS
             return [list(row) for row in letters] + [["Done"]]
         following = ("Capitals", "Symbols", "Small letters")[self.page]
-        return [list(row) for row in PAGES[self.page]] + [[following], ["Done"]]
+        return [list(row) for row in PAGES[self.page]] + [[following], ["Cancel" if self.typing_title and not self.typing else "Done"]]
 
     def finish_typing(self):
         if self.use_password:
@@ -1260,6 +1363,11 @@ class App:
 
         def look():
             self.bluetooth = bluetooth.status()
+            if time.monotonic() >= self.wifi_at and not self.job:
+                self.wifi_at = time.monotonic() + 15
+                found = wifi.status()
+                if not self.job:
+                    self.wifi = found
             if not self.job:        # or it could undo what was just chosen
                 self.sound = sound.status()
                 self.hdmi_missing = sound.hdmi_missing(self.sound[0])
@@ -1596,7 +1704,7 @@ class App:
 
     def switch_screen(self):
         """Between the games and System."""
-        self.in_system, self.category, self.row = not self.in_system, None, 0
+        self.in_system, self.category, self.networks, self.row = not self.in_system, None, None, 0
         if self.in_system:
             self.pi = system.pi_updates()
         self.say("")
@@ -1646,7 +1754,7 @@ class App:
             self.typing = self.typing[:-1]
         elif self.controls.pressed("a"):
             key = rows[r][self.cursor[1]]
-            if key == "Done":
+            if key in ("Done", "Cancel"):
                 self.finish_typing()
             elif len(key) > 1:
                 self.page = (self.page + 1) % len(PAGES)
