@@ -26,7 +26,7 @@ ROWS, ROW_H, LIST_TOP = 8, 30, 60
 INTERNET = "Wi-Fi and updates"
 ROW_ICONS = {"Games": "games", "Controllers": "controller", "Sound": "sound", INTERNET: "wifi",
              "Sleep, TV and start": "sleep", "This Pi": "pi", "Exit to desktop": "exit", "Shut down": "power"}
-FASTEST = 1000      # degrees per second, at the end of the bar in Stroke test
+FASTEST = 600       # degrees per second, at the end of the bar in Stroke test
 QUIET = 0.25        # seconds between pictures while nothing happens
 LETTERS = ["abcdefghij", "klmnopqrst", "uvwxyz-", "0123456789"]
 SLEEP_TIMES = (5, 10, 15, 30, 60)   # minutes

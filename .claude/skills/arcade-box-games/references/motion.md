@@ -3,8 +3,8 @@
 Pygame games only. The MakeCode converter has no accelerometer.
 
 Arcade Box reads the motion sensors and counts strokes with `arcade_motion`, which it provides like `arcade_input`.
-**The numbers for what counts as a stroke haven't been tuned with real arms**, and it was built from the source of the Linux
-driver (`hid-nintendo`, kernels 6.1 and 6.12) without a Joy-Con at hand.
+It works on the user's Pi. The first numbers missed slow strokes there, so now it goes by how far the hand turned. **The new
+numbers in `Counter` were only tried with made-up swings.**
 
 ## Try it on the Pi before building the game
 
@@ -41,7 +41,8 @@ for arm in (motion.left, motion.right):     # None while that Joy-Con isn't conn
   the buttons. Lying still, `accel` reads 1 g: that's gravity, and it tells the tilt while the hand is calm.
 - `motion.of(controls.players[0])`: the arm of one player, for one Joy-Con each. `None` when two players both
   hold a left one or both a right one, because those can't be told apart. Say so on the screen.
-- A stroke is only known when it ends. For something that has to react at once, use `arm.swinging` or `arm.speed`.
+- A stroke is only known when it ends, which takes seconds for a slow one. Move the swimmer a little during it with
+  `arm.turned` (degrees so far in this stroke) or `arm.speed`, or the game feels like it doesn't notice.
 - It feels movement, not position. Adding up acceleration to find where a hand is drifts away within a second.
 
 ## Rules
@@ -59,13 +60,14 @@ for arm in (motion.left, motion.right):     # None while that Joy-Con isn't conn
 
 ## Swim strokes
 
-A stroke is counted when the turning speed goes over one line, falls below a lower one, and it turned far enough in between.
-It doesn't matter how the Joy-Con is held. What to expect:
+A stroke is counted when the hand turned at least 80 degrees from where it began, within 5 seconds, and then stops, comes
+back, or has gone all the way around. It doesn't matter how the Joy-Con is held, and shaking adds up to nothing. What to expect:
 
+- Slow strokes count like fast ones. Use `stroke.degrees / stroke.seconds` to push gently for a slow one.
 - The arm coming back forward may count as a second stroke. Look at that first in Stroke test. If the pull and the return can't be
   told apart, count two as one.
 - Freestyle is left and right in turn, butterfly both within about 0.15 seconds. Breaststroke is hard to tell from butterfly.
-- Kids find out quickly that small, fast swings work too. Reward `stroke.degrees` and a steady rhythm over speed.
+- Kids find out quickly what's the least that counts. Reward `stroke.degrees` and a steady rhythm over speed.
 - Smaller arms swing differently. A few practice strokes before the race can set the numbers for each player.
 
 Ideas talked about with the user: strokes left and right push forward, a steady rhythm goes faster, wild flailing tires you

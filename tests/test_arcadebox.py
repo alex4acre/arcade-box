@@ -1830,7 +1830,8 @@ def test_strokes(sensors):
     assert 120 < stroke.degrees < 170 and 0.3 < stroke.seconds < 0.6 and motion.left.accel == [0, 0, 1]
     motion.update()
     assert motion.left.strokes == [] and motion.left.count == 1
-    for other in ([600] * 10 + [0] * 60, [100] * 150, [400] * 400 + [0] * 60):  # a flick, carrying it, waving about
+    shake = [600 * math.sin(i / 200 * 2 * math.pi * 5) for i in range(400)]
+    for other in ([600] * 10 + [0] * 60, [50] * 400, shake + [0] * 60):     # a flick, carrying it, shaking
         for i in range(0, len(other), 50):
             sensors.turn(LEFT, other[i:i + 50])
             motion.update()
@@ -1847,6 +1848,33 @@ def test_strokes(sensors):
     motion.update()
     assert not motion.left and motion.right
     motion.close()
+
+
+def count_strokes(speed, seconds):
+    counter = arcade_motion.Counter()
+    found = [counter.add(0.005, speed(i * 0.005)) for i in range(int(seconds * 200))]
+    return [stroke for stroke in found if stroke]
+
+
+@pytest.mark.parametrize("time_of_one", [0.4, 1, 2, 3])
+def test_slow_and_fast_strokes(time_of_one):
+    """Half a circle each, with a rest in between."""
+    def speed(t):
+        t %= time_of_one + 0.5
+        return (math.pi / 2 * 180 / time_of_one * math.sin(math.pi * t / time_of_one) if t < time_of_one else 0, 3, -2)
+    strokes = count_strokes(speed, (time_of_one + 0.5) * 6)
+    assert len(strokes) == 6 and all(130 < s.degrees < 185 and s.seconds <= time_of_one for s in strokes)
+
+
+@pytest.mark.parametrize("around", [0.8, 2, 4])
+def test_windmill_counts_every_turn(around):
+    assert len(count_strokes(lambda t: (0, 360 / around, 20), around * 10.2)) == 10
+
+
+def test_back_and_forth_without_stopping():
+    """150 degrees one way, and 150 back. The other directions never stand still."""
+    strokes = count_strokes(lambda t: (150 * math.pi / 2 * math.sin(math.pi * t), 40 * math.cos(3 * t), 0), 10.3)
+    assert len(strokes) == 10
 
 
 def test_strokes_from_before_sleeping_are_forgotten(sensors):
@@ -1874,6 +1902,7 @@ def test_strokes_count_as_playing(sensors, stick, tmp_path, monkeypatch):
     motion.update()
     active.unlink()
     controls._active_at = None
+    assert motion.left.turned == 0
     sensors.turn(LEFT, [30] * 100)      # it only lies there, or somebody carries it
     motion.update()
     assert not active.exists()

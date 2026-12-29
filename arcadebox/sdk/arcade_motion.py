@@ -13,7 +13,8 @@
                 for stroke in arm.strokes:      # big swings that ended since the last frame
                     swim(arm.side, stroke.degrees / stroke.seconds)
 
-arm.speed is how fast it turns right now, in degrees per second. arm.accel (in g, with
+arm.speed is how fast it turns right now, in degrees per second, and arm.turned how far this
+stroke has gone, so a slow one can already do something. arm.accel (in g, with
 gravity in it) and arm.gyro are the plain numbers: x points to the triggers, y to the left,
 and z up out of the buttons.
 
@@ -63,33 +64,61 @@ def find():
 
 
 class Counter:
-    """Finds big swings, whichever way the hand is turned."""
-    # Not tuned with real arms yet
-    START, END = 250, 120       # degrees per second. Two numbers, so a shaky swing doesn't count twice
-    TURN = 80                   # degrees in all, so a flick of the wrist doesn't count
-    LONGEST = 1.5               # seconds
+    """Finds strokes, slow or fast, whichever way the hand is turned.
+
+    It follows how far the hand has turned from where it began, so shaking, which goes back and
+    forth, adds up to nothing. A stroke ends when the hand stops, turns back, or has gone all the way around.
+    """
+    START, END = 60, 35         # degrees per second. Two numbers, so a shaky stroke doesn't count twice
+    TURN = 80                   # degrees. Less is a flick of the wrist
+    BACK = 25                   # degrees the other way: that's the arm coming back
+    AROUND = 360
+    STOPPED = 0.1               # seconds
+    LONGEST = 5                 # seconds. Slower is just moving about
 
     def __init__(self):
         self.reset()
 
     def reset(self):
-        self.turned = self.seconds = self.speed = 0.0
+        self.speed = 0.0
         self.swinging = False
+        self._begin()
+
+    def _begin(self, start=(0.0, 0.0, 0.0)):
+        self._sum, self._far = list(start), (0.0, 0.0, 0.0)     # where it is now, and the farthest it got
+        self.turned = self.seconds = self._far_at = self._still = 0.0
+
+    def _done(self):
+        good = self.turned >= self.TURN and self._far_at <= self.LONGEST
+        return Stroke(self.turned, self._far_at) if good else None
 
     def add(self, passed, gyro):
         """Returns a Stroke when one ends."""
-        size = math.sqrt(gyro[0] ** 2 + gyro[1] ** 2 + gyro[2] ** 2)
+        size = math.hypot(*gyro)
         self.speed += (size - self.speed) * min(1, passed / 0.03)
         if not self.swinging:
             if self.speed <= self.START:
                 return None
-            self.swinging, self.turned, self.seconds = True, 0.0, 0.0
-        self.turned += size * passed
+            self.swinging = True
+            self._begin()
         self.seconds += passed
-        if self.speed > self.END:
+        for i in range(3):
+            self._sum[i] += gyro[i] * passed
+        turned = math.hypot(*self._sum)
+        if turned > self.turned + 1:        # a hand that stands still drifts a little too
+            self.turned, self._far, self._far_at = turned, tuple(self._sum), self.seconds
+        self._still = self._still + passed if self.speed < self.END else 0.0
+        if self._still >= self.STOPPED or self.seconds > self.LONGEST + 1:
+            stroke, self.swinging = self._done(), False
+        elif self.turned >= self.AROUND:
+            stroke = self._done()
+            self._begin()
+        elif self.turned - turned > self.BACK:
+            stroke = self._done()
+            self._begin([now - far for now, far in zip(self._sum, self._far)])
+        else:
             return None
-        self.swinging = False
-        return Stroke(self.turned, self.seconds) if self.turned >= self.TURN and self.seconds <= self.LONGEST else None
+        return stroke
 
 
 class Arm:
@@ -111,6 +140,11 @@ class Arm:
     @property
     def swinging(self):
         return self._counter.swinging
+
+    @property
+    def turned(self):
+        """Degrees so far in the stroke that's going on, to show something before it ends."""
+        return self._counter.turned if self.swinging else 0.0
 
     def update(self, forget=False):
         """Raises OSError when it's gone."""
