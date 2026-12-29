@@ -21,8 +21,8 @@ cd arcade-box
 ```
 
 **Update ready** appears at the top of the screen when there's a new version.
-Choose **System > Wi-Fi and updates > Update and restart** to download it, install anything it
-needs and start it. If your Pi asks for a password for `sudo`, Arcade Box tells
+By then it's downloaded already. Choose **System > Wi-Fi and updates > Update and restart** to install
+it with anything it needs, and start it. If your Pi asks for a password for `sudo`, Arcade Box tells
 you to run `./install.sh` in a terminal to finish.
 
 It also updates by itself: every few hours while it sleeps, and the first time it

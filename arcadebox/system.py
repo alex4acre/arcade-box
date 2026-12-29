@@ -36,29 +36,46 @@ def missing_packages():
     return not (shutil.which("node") or shutil.which("nodejs")) or importlib.util.find_spec("numpy") is None
 
 
-def update_ready():
-    """Is there a newer version, or an update that still needs its install step?"""
+def _download(timeout):
+    """Get the newest version, without installing it. False when offline."""
     try:
-        if _git("fetch", "--quiet", timeout=60).returncode == 0:
-            count = _git("rev-list", "--count", "HEAD..@{upstream}").stdout.strip()
-            if count.isdigit() and int(count):
-                return True
+        return _git("fetch", "--quiet", timeout=timeout).returncode == 0
     except (OSError, subprocess.SubprocessError):
-        pass    # offline: look again later
-    return missing_packages()
+        return False
+
+
+def _downloaded():
+    """Is there a newer version on this Pi, waiting to be installed?"""
+    try:
+        count = _git("rev-list", "--count", "HEAD..@{upstream}").stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return count.isdigit() and int(count) > 0
+
+
+def update_ready():
+    """Download a newer version if there is one. Is there something to install, from now or before?"""
+    _download(300)
+    return _downloaded() or missing_packages()
 
 
 def update_app(progress=lambda text: None):
-    """Download the new version and install what it needs.
+    """Install the new version and what it needs. It's usually downloaded already, and then this works offline too.
 
     Returns (restart, message). If the new version can't start, the old one
     is put back.
     """
     try:
-        progress("Downloading the update...")
         before = _git("rev-parse", "HEAD").stdout.strip()
-        if _git("pull", "--ff-only", timeout=300).returncode:
-            return False, "Couldn't update. Check the internet connection."
+        if _downloaded():
+            progress("Installing the update...")
+            _download(15)       # there may be an even newer one, but don't wait long for it
+        else:
+            progress("Looking for an update...")
+            if not _download(300):
+                return False, "Couldn't update. Check the internet connection."
+        if _git("merge", "--ff-only", "@{upstream}", timeout=120).returncode:
+            return False, "Couldn't update: Arcade Box's own files were changed on this Pi."
         changed = _git("rev-parse", "HEAD").stdout.strip() != before
         if not changed and not missing_packages():
             return False, "Arcade Box is already up to date."

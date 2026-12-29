@@ -32,6 +32,7 @@ else:
     from arcade_input import is_sensor, side_of
 
 DEVICES = "/proc/bus/input/devices"
+SIDES = {("057e", "2006"): "left", ("057e", "2007"): "right"}     # maker and model. Names differ between kernels
 EVENT = struct.Struct("llHHi")      # fits both 32 and 64 bit
 SYN, ABS, MSC = 0, 3, 4
 SYN_REPORT, SYN_DROPPED, TIMESTAMP = 0, 3, 5
@@ -43,7 +44,7 @@ Stroke = collections.namedtuple("Stroke", "degrees seconds")
 
 
 def find():
-    """{path: name} of the motion sensors of Joy-Cons."""
+    """{path: "left" or "right"} of the motion sensors of Joy-Cons."""
     try:
         with open(DEVICES, encoding="utf-8", errors="replace") as f:
             blocks = f.read().split("\n\n")
@@ -53,9 +54,11 @@ def find():
     for block in blocks:
         lines = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
         name = lines.get("N", "").partition("=")[2].strip('"')
+        ids = dict(word.lower().split("=", 1) for word in lines.get("I", "").split() if "=" in word)
+        side = SIDES.get((ids.get("vendor"), ids.get("product")))
         event = next((w for w in lines.get("H", "").replace("=", " ").split() if w.startswith("event")), None)
-        if event and is_sensor(name) and "joy-con" in name.lower():
-            found[f"/dev/input/{event}"] = name
+        if event and side and is_sensor(name):
+            found[f"/dev/input/{event}"] = side
     return found
 
 
@@ -92,9 +95,8 @@ class Counter:
 class Arm:
     """One Joy-Con that's being swung."""
 
-    def __init__(self, path, name):
-        self.path, self.name = path, name
-        self.side = next((side for side in ("left", "right") if side in name.lower()), "")
+    def __init__(self, path, side):
+        self.path, self.side = path, side
         self.accel, self.gyro = [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
         self.strokes, self.count = [], 0
         self.samples, self.since = 0, time.monotonic()      # readings so far
@@ -165,10 +167,10 @@ class Motion:
             self._drop(arm)
         known = {a.path for a in self.arms}
         self.refused = False
-        for path, name in here.items():
+        for path, side in here.items():
             if path not in known:
                 try:
-                    self.arms.append(Arm(path, name))
+                    self.arms.append(Arm(path, side))
                 except PermissionError:
                     self.refused = True
                 except OSError:

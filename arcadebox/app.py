@@ -15,7 +15,7 @@ from .look import ACCENT, BAD, BG, DIM, GOOD, K, LINE, PANEL, TEXT
 from .paths import APP_DIR, controls_file, data_dir, read_json, write_json
 from .platforms import PLATFORMS
 from .play import play
-from .sdk.arcade_input import ACTIONS, EXTRAS, Controls, built_in, input_active, load_mappings
+from .sdk.arcade_input import ACTIONS, EXTRAS, Controls, built_in, input_active, load_mappings, side_of
 from .sdk.arcade_motion import Counter, Motion
 
 W, H = 640, 360
@@ -602,7 +602,7 @@ class App:
         """{name: (note, rows)}"""
         found = [o.name for o in self.sound[0] if o.chosen]
         playing = sum(p.connected for p in self.controls.players)
-        updates = [self.wifi_row(), ("Update and restart", "Ready" if self.update_ready else "", self.update_app),
+        updates = [self.wifi_row(), ("Update and restart", "Downloaded" if self.update_ready else "", self.update_app),
                    ("Update automatically", "On" if self.auto_update else "Off", self.toggle_auto_update)]
         if self.pi:
             updates.append(("Automatic Pi updates", "On" if self.pi.on else "Off", self.toggle_pi_updates))
@@ -1142,8 +1142,10 @@ class App:
                 self.paint.rect(ACCENT, (x, 80, 286, 206), 12, 2)
             self.text(f"{side.capitalize()} arm", x + 143, 92, 22, TEXT if arm else DIM, center=True)
             if not arm:
+                connected = any(side_of(s) == side for s in self.controls.sticks)
                 self.wrapped("This user of the Pi may not read its motion sensor." if self.motion.refused else
-                             f"Press a button on the {side} Joy-Con to connect it.", x + 143, 168, 220, 22, center=True)
+                             "It's connected, but the Pi doesn't show its motion sensor." if connected else
+                             f"Press a button on the {side} Joy-Con to connect it.", x + 143, 160, 220, 22, center=True)
                 continue
             self.text(str(arm.count), x + 143, 136, 90, ACCENT if arm.swinging else TEXT, center=True)
             # How fast it turns now, with a mark where a stroke begins

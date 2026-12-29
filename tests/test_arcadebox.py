@@ -723,6 +723,38 @@ def test_update_downloads_installs_and_restarts(checkout):
     assert not system.update_ready()
 
 
+def test_update_is_downloaded_before_it_is_installed(checkout):
+    copy, publish = checkout
+    publish("new = 1")
+    assert system.update_ready()
+    assert (copy / "arcadebox" / "app.py").read_text() == "old = 1", "not installed yet"
+    source = copy.parent / "source"
+    source.rename(copy.parent / "gone")     # no internet
+    assert system.update_ready()
+    assert system.update_app() == (True, "Updated!")
+    assert (copy / "arcadebox" / "app.py").read_text() == "new = 1"
+    assert not system.update_ready()
+    assert system.update_app() == (False, "Couldn't update. Check the internet connection.")
+
+
+def test_installs_an_even_newer_one(checkout):
+    copy, publish = checkout
+    publish("new = 1")
+    assert system.update_ready()
+    publish("newer = 1")
+    assert system.update_app() == (True, "Updated!")
+    assert (copy / "arcadebox" / "app.py").read_text() == "newer = 1"
+
+
+def test_update_leaves_changed_files_alone(checkout):
+    copy, publish = checkout
+    publish("new = 1")
+    (copy / "arcadebox" / "app.py").write_text("mine = 1")
+    restart, message = system.update_app()
+    assert not restart and "changed" in message
+    assert (copy / "arcadebox" / "app.py").read_text() == "mine = 1"
+
+
 def test_broken_update_is_undone(checkout):
     copy, publish = checkout
     publish("def oops(:")
@@ -895,7 +927,7 @@ def test_update_alert_and_menu(app, monkeypatch):
     while not app.update_ready and time.monotonic() < deadline:
         app.frame()
     [(_, note, action)] = [r for r in all_rows(app) if r[0] == "Update and restart"]
-    assert note == "Ready"
+    assert note == "Downloaded"
     monkeypatch.setattr(system, "update_app", lambda progress: (True, "Updated!"))
     action()
     finish_job(app)
@@ -1735,7 +1767,8 @@ class FakeSensors:
 
     def __init__(self, folder, monkeypatch):
         self.folder, self.pipes, self.times = folder, {}, {}
-        monkeypatch.setattr(arcade_motion, "find", lambda: {str(folder / name): name for name in self.pipes})
+        monkeypatch.setattr(arcade_motion, "find", lambda: {
+            str(folder / name): {LEFT: "left", RIGHT: "right"}[name] for name in self.pipes})
 
     def connect(self, name):
         os.mkfifo(self.folder / name)
@@ -1754,7 +1787,7 @@ class FakeSensors:
 
 
 SWING = [500 * math.sin(math.pi * i / 100) for i in range(101)] + [0] * 40
-LEFT, RIGHT = "Nintendo Switch Left Joy-Con IMU", "Nintendo Switch Right Joy-Con (IMU)"
+LEFT, RIGHT = "Nintendo Switch Left Joy-Con IMU", "Joy-Con (R) (IMU)"       # an old kernel and a new one
 
 
 @pytest.fixture
@@ -1767,16 +1800,20 @@ def sensors(tmp_path, monkeypatch):
 
 def test_finds_motion_sensors(tmp_path, monkeypatch):
     listing = tmp_path / "devices"
-    listing.write_text("".join(f'I: Bus=0005 Vendor=057e\nN: Name="{name}"\nU: Uniq=aa:bb\nH: Handlers=event{i} js{i} \n\n'
-                               for i, name in enumerate(["Nintendo Switch Left Joy-Con", LEFT, RIGHT, "Sony Motion Sensors"])))
+    listing.write_text("".join(
+        f'I: Bus=0005 Vendor={maker} Product={model} Version=0001\nN: Name="{name}"\nP: Phys=\nU: Uniq=aa:bb\n'
+        f'H: Handlers=event{i} js{i} \nB: PROP=40\n\n' for i, (maker, model, name) in enumerate([
+            ("057e", "2006", "Joy-Con (L)"), ("057e", "2006", "Joy-Con (L) (IMU)"), ("057e", "2007", "Joy-Con (R) (IMU)"),
+            ("057e", "2006", LEFT), ("057e", "2007", "Nintendo Switch Right Joy-Con IMU"),
+            ("057e", "2009", "Pro Controller (IMU)"), ("054c", "09cc", "Sony Motion Sensors")])))
     monkeypatch.setattr(arcade_motion, "DEVICES", str(listing))
-    assert arcade_motion.find() == {"/dev/input/event1": LEFT, "/dev/input/event2": RIGHT}
+    assert arcade_motion.find() == {f"/dev/input/event{i + 1}": side for i, side in enumerate(["left", "right"] * 2)}
     monkeypatch.setattr(arcade_motion, "DEVICES", str(tmp_path / "none"))
     assert arcade_motion.find() == {}
 
 
 def test_motion_sensors_are_no_players(monkeypatch):
-    names = ["Nintendo Switch Left Joy-Con", LEFT, RIGHT, "Nintendo Switch Left Joy-Con IMU (Grip)", "Pro Controller"]
+    names = ["Joy-Con (L)", LEFT, RIGHT, "Nintendo Switch Left Joy-Con IMU (Grip)", "Pro Controller"]
     monkeypatch.setattr(pygame.joystick, "get_count", lambda: len(names))
     monkeypatch.setattr(pygame.joystick, "Joystick", lambda i: SimpleNamespace(get_name=lambda: names[i]))
     assert [s.get_name() for s in arcade_input.open_sticks()] == [names[0], names[4]]
