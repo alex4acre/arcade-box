@@ -1084,9 +1084,10 @@ def no_controller(app, stick, monkeypatch):
     finders = []
 
     class Finder(SimpleNamespace):
-        def __init__(self):
+        def __init__(self, quick=False):
             super().__init__(stop=threading.Event(), text="Searching... 9", found="", useful=True, connecting=False,
-                             thread=SimpleNamespace(is_alive=lambda: False))
+                             tried=False, quick=quick, alive=True)
+            self.thread = SimpleNamespace(is_alive=lambda: self.alive and not self.stop.is_set())
             finders.append(self)
     monkeypatch.setattr(bluetooth, "Finder", Finder)
     monkeypatch.setattr(pygame.event, "get", lambda *_: [])
@@ -1110,11 +1111,67 @@ def test_looks_for_a_controller_when_there_is_none(app, stick, no_controller):
     assert app.finder is None and len(no_controller) == 1
 
 
-def test_no_looking_with_a_controller(app, stick, no_controller):
+def test_short_looks_for_another_controller(app, stick, no_controller, monkeypatch):
     app.controls.sticks = [stick]
-    app.find_at = 0
+    app.another_at = 0
     app.frame()
-    assert not no_controller
+    [look] = no_controller
+    assert look.quick and not app.finding(), "the screen stays as it is"
+    stick.buttons[13] = 1
+    app.frame()
+    assert look.stop.is_set(), "no lag while somebody uses the menus"
+    stick.buttons[13] = 0
+    app.frame()
+    app.frame()
+    assert app.finder is None and len(no_controller) == 1 and app.another_at > time.monotonic() + 10
+    app.another_at = 0
+    app.dialog = ("Sure?", [("No", lambda: None)])
+    app.frame()
+    app.dialog, app.another_at = None, 0
+    assert len(no_controller) == 1
+    app.frame()
+    look = no_controller[1]
+    look.connecting, look.tried, look.text = True, True, "Found Joy-Con (R). Connecting..."
+    app.frame()
+    assert app.message[0] == look.text and not look.stop.is_set()
+    new = FakeStick()
+    app.controls.sticks = [stick, new]
+    monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: [stick, new])
+    look.found, look.connecting, look.alive = "Joy-Con (R)", False, False
+    app.frame()
+    assert app.message[0] == "Joy-Con (R) is connected and ready to play." and app.finder is None
+
+
+def test_a_short_look_that_fails(app, stick, no_controller):
+    app.controls.sticks = [stick]
+    app.another_at = 0
+    app.frame()
+    look = no_controller[0]
+    look.alive, look.text = False, "No new controller found."
+    app.say("")
+    app.frame()
+    assert app.message[0] == "", "nobody asked"
+    app.another_at = 0
+    app.frame()
+    look = no_controller[1]
+    look.alive, look.tried, look.text = False, True, "Joy-Con (R) didn't pair."
+    app.frame()
+    assert app.message[0] == "Joy-Con (R) didn't pair."
+    app.controls.sticks = [FakeStick() for _ in range(4)]
+    app.another_at = 0
+    app.frame()
+    assert len(no_controller) == 2, "everybody is here"
+
+
+def test_a_short_look_leaves_bluetooth_off(monkeypatch):
+    fake = FakeBluetooth(monkeypatch)
+    look = bluetooth.Finder(quick=True)
+    look.thread.join(5)
+    assert not look.thread.is_alive() and not look.found and fake.calls == []
+    fake.pi["Powered"] = True
+    look = bluetooth.Finder(quick=True)
+    look.thread.join(9)
+    assert look.found == "Joy-Con (R)" and look.tried
 
 
 def test_found_controller_is_ready(app, stick, no_controller):

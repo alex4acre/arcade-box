@@ -29,6 +29,8 @@ ROW_ICONS = {"Games": "games", "Controllers": "controller", "Sound": "sound", IN
 FASTEST = 600       # degrees per second, at the end of the bar in Stroke test
 FIND_AFTER = 20         # seconds without any controller, before looking for a new one
 FIND_AFTER_KEY = 5 * 60     # and when there's a keyboard to use
+LOOK_EVERY = 20         # seconds between short looks for another one, in the menus
+LOOK_AFTER = 3          # seconds without a button before one, because controllers may lag during it
 QUIET = 0.25        # seconds between pictures while nothing happens
 LETTERS = ["abcdefghij", "klmnopqrst", "uvwxyz-", "0123456789"]
 SLEEP_TIMES = (5, 10, 15, 30, 60)   # minutes
@@ -156,6 +158,8 @@ class App:
         self.show_health = False
         self.finder = None          # looks for a new controller when there's none
         self.find_at = self.find_seen = 0
+        self.another_at = time.monotonic() + LOOK_EVERY
+        self.find_before = set()    # the controllers that were there when it began
         self.motion = None          # the stroke test, while it's open
         self.viewing = None         # whose buttons Controller setup shows
         self.view_custom = False
@@ -1393,6 +1397,7 @@ class App:
 
     def start_game(self, game):
         started = time.monotonic()
+        self.stop_finding()         # nothing may make the controllers lag now
         self.dimmed = None
         self.screen.blit(self.plain, (0, 0))
         music.stop()
@@ -1683,7 +1688,7 @@ class App:
 
     def finding(self):
         """Is it showing how to add a controller, because there is none?"""
-        return bool(self.finder and self.finder.useful and not self.finder.stop.is_set() and not self.job)
+        return bool(self.finder and not self.finder.quick and self.finder.useful and not self.finder.stop.is_set() and not self.job)
 
     def stop_finding(self):
         if self.finder:
@@ -1698,7 +1703,9 @@ class App:
         finder = self.finder
         if finder and finder.found:
             self.finder = None
-            return self.controller_added(finder.found)
+            return self.controller_added(finder.found, before=self.find_before)
+        if self.look_for_another(now) or finder and finder.quick:
+            return
         if self.controls.sticks:
             self.find_at = now + FIND_AFTER
         elif any(e.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN) for e in events):
@@ -1709,7 +1716,28 @@ class App:
             if not finder.thread.is_alive():
                 self.finder = None
         elif not finder and now >= self.find_at and not self.job:
+            self.find_before = set()
             self.finder = bluetooth.Finder()
+
+    def look_for_another(self, now):
+        """A short look now and then, so another controller only has to go into pairing mode. Returns whether it began."""
+        finder = self.finder
+        if self.controls.changed or self.job or self.dialog or self.motion or self.viewing or self.typing is not None:
+            self.another_at = max(self.another_at, now + LOOK_AFTER)
+            if finder and finder.quick and not finder.connecting:
+                finder.stop.set()
+        if finder and finder.quick:
+            if finder.connecting and self.message[0] != finder.text:
+                self.say(finder.text)
+            if not finder.thread.is_alive() and not finder.found:
+                self.finder, self.another_at = None, now + LOOK_EVERY
+                if finder.tried:
+                    self.say(finder.text, BAD)
+        elif not finder and 0 < len(self.controls.sticks) < len(self.controls.players) and now >= self.another_at:
+            self.find_before = {s.get_instance_id() for s in self.controls.sticks}
+            self.finder = bluetooth.Finder(quick=True)
+            return True
+        return False
 
     def remove_controller(self):
         def choose(found):

@@ -283,10 +283,13 @@ class Finder:
     """Looks for a new controller in the background, again and again, until it finds one or is stopped.
 
     With pauses, because controllers that were here before come back more easily when the Pi isn't searching.
+    quick: only one short look, for when others are connected. Those may lag while the Pi searches.
     """
-    SEARCH, PAUSE = 30, 12      # seconds
+    SEARCH, PAUSE, QUICK = 30, 12, 8    # seconds
 
-    def __init__(self):
+    def __init__(self, quick=False):
+        self.quick = quick
+        self.tried = False              # did it find one, whether or not that worked?
         self.stop = threading.Event()
         self.text = self.found = ""     # found: the name of the controller that's connected now
         self.useful = False             # is there Bluetooth to search with?
@@ -296,13 +299,15 @@ class Finder:
 
     def _progress(self, text):
         self.text, self.connecting = text, text.startswith("Found")
+        self.tried = self.tried or self.connecting
 
     def _run(self):
         while not self.stop.is_set():
             try:
-                self.useful = not status()[0]
+                # A quick look isn't worth turning Bluetooth on
+                self.useful = not status()[0] and (not self.quick or bool(_adapter()[1].get("Powered")))
                 if self.useful:
-                    self.found = add_controller(self._progress, self.stop, self.SEARCH)
+                    self.found = add_controller(self._progress, self.stop, self.QUICK if self.quick else self.SEARCH)
                     if self.found:
                         return
             except BluetoothError as e:
@@ -310,6 +315,8 @@ class Finder:
             except Exception as e:      # it's only a helper, and the next try may work
                 self._progress(f"Something went wrong: {e}")
             self.connecting = False
+            if self.quick:
+                return
             self.stop.wait(self.PAUSE)
 
 
