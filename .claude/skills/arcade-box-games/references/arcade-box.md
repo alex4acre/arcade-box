@@ -25,6 +25,7 @@ MENU, a sign of activity, no trouble with being frozen, and a readable error.
 
 - **Games**: Left/Right a game, Up/Down whose games, A what to do with it, B look for new games,
   MENU opens System, held for 3 seconds sleeps.
+- Without any controller for 20 seconds, it looks for a new one by itself (`bluetooth.Finder`), until it sleeps.
 - **System**: Games, Controllers, Sound, Wi-Fi and updates, Sleep TV and start, This Pi, Exit to desktop, Shut down. That's 8
   rows, all that fits, so **Shut down** stays visible. A new setting goes inside a category.
 - `App` in `app.py` lays screens out on 640 x 360 and `look.py` draws them twice as sharp, with its own fonts, icons and rounded

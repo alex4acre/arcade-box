@@ -1058,6 +1058,96 @@ def test_controllers_can_come_back_after_a_restart(monkeypatch):
     assert not bluetooth.let_controllers_back(), "try again later"
 
 
+def test_finder_keeps_looking(monkeypatch):
+    monkeypatch.setattr(bluetooth.Finder, "PAUSE", 0.01)
+    tries = []
+
+    def add(progress, stop, seconds):
+        tries.append(seconds)
+        if len(tries) == 1:
+            raise bluetooth.BluetoothError("No new controller found.")
+        if len(tries) == 2:
+            raise ValueError("surprise")
+        progress("Found Joy-Con (L). Connecting...")
+        return "Joy-Con (L)"
+    monkeypatch.setattr(bluetooth, "add_controller", add)
+    problems = ["Bluetooth isn't running on this Pi."]      # just after the start
+    monkeypatch.setattr(bluetooth, "status", lambda: (problems.pop() if problems else "", 0))
+    finder = bluetooth.Finder()
+    finder.thread.join(5)
+    assert finder.found == "Joy-Con (L)" and len(tries) == 3
+
+
+@pytest.fixture
+def no_controller(app, stick, monkeypatch):
+    """Returns (unplugged, a list with every Finder). Nobody has touched it for a while."""
+    finders = []
+
+    class Finder(SimpleNamespace):
+        def __init__(self):
+            super().__init__(stop=threading.Event(), text="Searching... 9", found="", useful=True, connecting=False,
+                             thread=SimpleNamespace(is_alive=lambda: False))
+            finders.append(self)
+    monkeypatch.setattr(bluetooth, "Finder", Finder)
+    monkeypatch.setattr(pygame.event, "get", lambda *_: [])
+    app.controls.sticks = []
+    return finders
+
+
+def test_looks_for_a_controller_when_there_is_none(app, stick, no_controller):
+    app.frame()
+    assert not no_controller, "not at once: one may be on its way"
+    app.find_at = 0
+    app.frame()
+    [finder] = no_controller
+    assert app.finding()
+    app.draw()
+    app.controls.sticks = [stick]       # one that was here before
+    app.frame()
+    assert finder.stop.is_set() and not app.finding()
+    for _ in range(3):
+        app.frame()
+    assert app.finder is None and len(no_controller) == 1
+
+
+def test_no_looking_with_a_controller(app, stick, no_controller):
+    app.controls.sticks = [stick]
+    app.find_at = 0
+    app.frame()
+    assert not no_controller
+
+
+def test_found_controller_is_ready(app, stick, no_controller):
+    app.find_at = 0
+    app.frame()
+    [finder] = no_controller
+    finder.connecting, app.controls.sticks = True, [stick]
+    app.frame()
+    assert not finder.stop.is_set(), "it's still pairing that one"
+    finder.found, finder.connecting = "Joy-Con (L)", False
+    app.frame()
+    assert app.finder is None and app.message[0] == "Joy-Con (L) is connected and ready to play."
+
+
+def test_a_key_stops_looking(app, stick, no_controller, monkeypatch):
+    app.find_at = 0
+    app.frame()
+    before = app.in_system
+    monkeypatch.setattr(pygame.event, "get", lambda *_: [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_TAB)])
+    app.frame()
+    assert no_controller[0].stop.is_set() and app.in_system == before and app.find_at > time.monotonic() + 200
+
+
+def test_sleeps_while_looking(app, stick, no_controller):
+    app.find_at = 0
+    app.frame()
+    app.active_at = -10 ** 6
+    app.frame()
+    assert app.asleep and no_controller[0].stop.is_set()
+    app.frame()
+    assert len(no_controller) == 1
+
+
 def test_reads_what_real_devices_send(monkeypatch):
     # The maker's data (a{qv}) is what busctl's JSON can't write.
     text = ('a{oa{sa{sv}}} 2 "/org/bluez/hci0" 1 "org.bluez.Adapter1" 2 "Powered" b true "Class" u 0 '

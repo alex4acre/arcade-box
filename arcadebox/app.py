@@ -27,6 +27,8 @@ INTERNET = "Wi-Fi and updates"
 ROW_ICONS = {"Games": "games", "Controllers": "controller", "Sound": "sound", INTERNET: "wifi",
              "Sleep, TV and start": "sleep", "This Pi": "pi", "Exit to desktop": "exit", "Shut down": "power"}
 FASTEST = 600       # degrees per second, at the end of the bar in Stroke test
+FIND_AFTER = 20         # seconds without any controller, before looking for a new one
+FIND_AFTER_KEY = 5 * 60     # and when there's a keyboard to use
 QUIET = 0.25        # seconds between pictures while nothing happens
 LETTERS = ["abcdefghij", "klmnopqrst", "uvwxyz-", "0123456789"]
 SLEEP_TIMES = (5, 10, 15, 30, 60)   # minutes
@@ -152,6 +154,8 @@ class App:
         self.tv_quiet_until = 0
         self.health = health.Monitor()
         self.show_health = False
+        self.finder = None          # looks for a new controller when there's none
+        self.find_at = self.find_seen = 0
         self.motion = None          # the stroke test, while it's open
         self.viewing = None         # whose buttons Controller setup shows
         self.view_custom = False
@@ -356,6 +360,8 @@ class App:
 
     def draw(self):
         self.drawn_at = time.monotonic()
+        if self.finding():
+            return self.draw_adding(self.finder.text, alone=True)
         page = self.typing is not None or self.viewing or self.show_health or self.motion
         games = not (page or self.in_system)
         if not games:
@@ -659,6 +665,7 @@ class App:
         """Black screen, and as little work as possible, until someone presses a button."""
         music.stop()
         self.close_strokes()
+        self.stop_finding()
         self.asleep = time.monotonic()
         self.sleep_update_at = self.asleep + UPDATE_ASLEEP_AFTER
         self.say("")
@@ -1647,6 +1654,10 @@ class App:
             self.draw_adding("Stopping..." if stop.is_set() else job.text)
             self.clock.tick(30)
         name, error = job.results.get()
+        self.controller_added(name, error, before)
+
+    def controller_added(self, name, error="", before=()):
+        """Get a controller that was just paired ready to play. before: the ones that were there already."""
         # The Pi's own Bluetooth menu announces every pairing in a box that only
         # a mouse or keyboard can close. A new window goes in front of it.
         if self.running:
@@ -1670,6 +1681,36 @@ class App:
             self.clock.tick(30)
         self.say(f"{name} is connected. Press a button on it to set it up.", GOOD)
 
+    def finding(self):
+        """Is it showing how to add a controller, because there is none?"""
+        return bool(self.finder and self.finder.useful and not self.finder.stop.is_set() and not self.job)
+
+    def stop_finding(self):
+        if self.finder:
+            self.finder.stop.set()
+
+    def find_controller(self, events):
+        """Without any controller nobody can choose Add a controller, so look for one after a while."""
+        now = time.monotonic()
+        if now - self.find_seen > 2:        # it slept, or a game was running
+            self.find_at = now + FIND_AFTER
+        self.find_seen = now
+        finder = self.finder
+        if finder and finder.found:
+            self.finder = None
+            return self.controller_added(finder.found)
+        if self.controls.sticks:
+            self.find_at = now + FIND_AFTER
+        elif any(e.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN) for e in events):
+            self.find_at = now + FIND_AFTER_KEY
+        if now < self.find_at and not (finder and finder.connecting):
+            self.stop_finding()
+        if finder and finder.stop.is_set():
+            if not finder.thread.is_alive():
+                self.finder = None
+        elif not finder and now >= self.find_at and not self.job:
+            self.finder = bluetooth.Finder()
+
     def remove_controller(self):
         def choose(found):
             if not found:
@@ -1690,7 +1731,7 @@ class App:
 
         self.start_job(lambda progress: bluetooth.paired_controllers(), choose)
 
-    def draw_adding(self, status):
+    def draw_adding(self, status, alone=False):
         self.screen.blit(self.plain, (0, 0))
         self.text("Add a controller", 28, 22, 34)
         self.paint.rect(PANEL, (28, 66, W - 56, 138), 12)
@@ -1703,7 +1744,10 @@ class App:
             self.text(how, 176, 84 + i * 30, 22, DIM, 420)
         self.text("Keep holding until its lights run back and forth or blink fast.", W // 2, 218, 22, TEXT, center=True)
         self.text(status, W // 2, 258, 26, ACCENT, 600, center=True)
-        self.draw_hints([("B", "Stop")])
+        if alone:
+            self.text("Used one here before? Just press a button on it.", W // 2, 298, 22, DIM, center=True)
+        else:
+            self.draw_hints([("B", "Stop")])
         pygame.display.flip()
 
     def choose_setup(self):
@@ -2017,6 +2061,8 @@ class App:
             self.rest(events)
         if self.asleep:
             return self.doze(events)
+        was_finding = self.finding()
+        self.find_controller(events)
         if self.job:
             try:
                 result, error = self.job.results.get_nowait()
@@ -2029,7 +2075,7 @@ class App:
                     self.say(error, BAD)
                 else:
                     job.done(result)
-        else:
+        elif not was_finding:       # what closes that screen does nothing else
             stick = self.new_controller()
             if stick:
                 self.setup_controller(stick)

@@ -6,6 +6,7 @@ through busctl, because its answers are easy to read reliably.
 import re
 import shutil
 import subprocess
+import threading
 import time
 
 SEARCH_SECONDS = 60
@@ -276,6 +277,40 @@ def add_controller(progress, stop, seconds=SEARCH_SECONDS):
         return ""
     finally:
         search.close()
+
+
+class Finder:
+    """Looks for a new controller in the background, again and again, until it finds one or is stopped.
+
+    With pauses, because controllers that were here before come back more easily when the Pi isn't searching.
+    """
+    SEARCH, PAUSE = 30, 12      # seconds
+
+    def __init__(self):
+        self.stop = threading.Event()
+        self.text = self.found = ""     # found: the name of the controller that's connected now
+        self.useful = False             # is there Bluetooth to search with?
+        self.connecting = False
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _progress(self, text):
+        self.text, self.connecting = text, text.startswith("Found")
+
+    def _run(self):
+        while not self.stop.is_set():
+            try:
+                self.useful = not status()[0]
+                if self.useful:
+                    self.found = add_controller(self._progress, self.stop, self.SEARCH)
+                    if self.found:
+                        return
+            except BluetoothError as e:
+                self._progress(str(e))
+            except Exception as e:      # it's only a helper, and the next try may work
+                self._progress(f"Something went wrong: {e}")
+            self.connecting = False
+            self.stop.wait(self.PAUSE)
 
 
 def paired_controllers():

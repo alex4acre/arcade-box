@@ -45,8 +45,9 @@ once you sign in. Arcade Box's own repository has to stay public, or it can't up
 
 To pair a new Bluetooth controller, choose **System > Controllers > Add a controller** and
 hold its pairing button until the lights run. On a Joy-Con that's the tiny round
-button between SL and SR. Add two Joy-Cons one at a time. For the very first
-controller, use a keyboard to get there. After that, pressing a button on a
+button between SL and SR. Add two Joy-Cons one at a time. When there's
+no controller at all, that screen opens by itself after 20 seconds and keeps looking, so the very
+first one doesn't need a keyboard either. After that, pressing a button on a
 paired controller reconnects it, also after the Pi restarts. The Pi can't wake a
 sleeping controller by itself. **System > Controllers > Remove a controller** unpairs one.
 
