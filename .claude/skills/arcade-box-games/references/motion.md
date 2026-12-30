@@ -45,6 +45,26 @@ for arm in (motion.left, motion.right):     # None while that Joy-Con isn't conn
   `arm.turned` (degrees so far in this stroke) or `arm.speed`, or the game feels like it doesn't notice.
 - It feels movement, not position. Adding up acceleration to find where a hand is drifts away within a second.
 
+## Slow and careful: carrying, balancing, steering
+
+Don't use strokes for this: they ignore slow movement on purpose. Use the tilt, which comes from gravity, so it's
+steady and never drifts.
+
+```python
+arm.center()                    # how it's held now is straight. When the player presses A to pick something up
+lean, lift = arm.tilt           # degrees. Leaning right is +, lifting the end with the triggers is +
+if abs(lean) < 3:
+    lean = 0                    # a small dead zone, because nobody holds still
+sofa_x += lean / 30 * speed     # gentle near the middle
+```
+
+- Any way of holding it works after `center()`. Do it again every time something is picked up, and let a button do it too.
+- Good up to about 60 degrees each way. It's smoothed over about an eighth of a second, and holds still during a jolt.
+- It can't tell turning flat on a table (like a compass), or how high a hand is. Use the stick or a button for those.
+- Tilting more than 10 degrees keeps Arcade Box awake, but only in a game that reads `arm.tilt`. Don't work with `arm.accel` yourself.
+- Two people carrying together: `motion.of(player)` for each, or `motion.left` and `motion.right`.
+- Which way is + hasn't been checked on a real Joy-Con. Look at Lean and Lift in Stroke test (A centers it) before relying on it.
+
 ## Rules
 
 - **Strokes keep Arcade Box awake, and only a button wakes it.** The user asked for exactly that. `Motion` does it. Don't

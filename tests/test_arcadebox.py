@@ -1997,6 +1997,73 @@ def test_strokes(sensors):
     motion.close()
 
 
+def tilted(lean, lift):
+    """What the sensor feels lying flat, and then turned that much."""
+    lean, lift = math.radians(lean), math.radians(lift)
+    return (math.sin(lift), math.sin(lean) * math.cos(lift), math.cos(lean) * math.cos(lift))
+
+
+def test_tilt_follows_slowly_and_precisely():
+    tilt = arcade_motion.Tilt()
+    assert tilt.degrees() == (0, 0)
+    for i in range(2001):       # 20 degrees in 10 seconds
+        tilt.add(0.005, tilted(i / 100, 0))
+    lean, lift = tilt.degrees()
+    assert abs(lean - 20) < 0.5 and abs(lift) < 0.1
+    for accel in [(0.5, 2, 3)] * 20:    # a shove
+        tilt.add(0.005, accel)
+    assert abs(tilt.degrees()[0] - 20) < 0.5
+    for _ in range(300):
+        tilt.add(0.005, tilted(0, -30))
+    lean, lift = tilt.degrees()
+    assert abs(lean) < 0.5 and abs(lift + 30) < 0.5
+    tilt.center()
+    assert tilt.degrees() == pytest.approx((0, 0))
+
+
+@pytest.mark.parametrize("held", [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, -1), (0.6, 0, 0.8), (0.9, 0.1, 0.2)])
+def test_tilt_however_it_is_held(held):
+    tilt = arcade_motion.Tilt()
+    tilt.add(0.005, held)
+    tilt.center()
+    up, ways = tilt.up, (tilt._left, tilt._end)
+    assert abs(arcade_motion._dot(*ways)) < 1e-9 and all(abs(arcade_motion._dot(up, w)) < 1e-9 for w in ways)
+    for i, way in enumerate(ways):
+        for _ in range(300):
+            tilt.add(0.005, [u * math.cos(0.5) + w * math.sin(0.5) for u, w in zip(up, way)])
+        found = tilt.degrees()
+        assert abs(found[i] - math.degrees(0.5)) < 0.5 and abs(found[1 - i]) < 0.5
+
+
+def test_careful_tilting_keeps_it_awake(sensors, stick, tmp_path, monkeypatch):
+    pygame.display.init()
+    pygame.display.set_mode((10, 10))
+    sensors.connect(LEFT)
+    controls = Controls()
+    told = []
+    controls.still_playing = lambda: told.append(1)
+    motion = arcade_motion.Motion(controls)
+
+    def hold(lean):
+        x, y, z = (int(v * 4096) for v in tilted(lean, 0))
+        for _ in range(100):
+            sensors.send(LEFT, (3, 0, x), (3, 1, y), (3, 2, z), (0, 0, 0))
+        motion.update()
+    motion.update()
+    hold(0)
+    hold(30)
+    assert not told, "the game doesn't use it"
+    assert abs(motion.left.tilt[0] - 30) < 1
+    motion.update()
+    told.clear()
+    for lean in (30, 31, 30, 32):
+        hold(lean)
+    assert not told, "it only lies there"
+    hold(45)
+    assert told
+    motion.close()
+
+
 def count_strokes(speed, seconds):
     counter = arcade_motion.Counter()
     found = [counter.add(0.005, speed(i * 0.005)) for i in range(int(seconds * 200))]

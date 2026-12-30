@@ -13,12 +13,17 @@
                 for stroke in arm.strokes:      # big swings that ended since the last frame
                     swim(arm.side, stroke.degrees / stroke.seconds)
 
+For slow, careful games, such as carrying or balancing something, use the tilt instead:
+
+    arm.center()                                # how it's held now is straight. Do this at the start
+    lean, lift = arm.tilt                       # degrees: right is +, and the end with the triggers up is +
+
 arm.speed is how fast it turns right now, in degrees per second, and arm.turned how far this
 stroke has gone, so a slow one can already do something. arm.accel (in g, with
 gravity in it) and arm.gyro are the plain numbers: x points to the triggers, y to the left,
 and z up out of the buttons.
 
-A stroke counts as playing, so Arcade Box doesn't go to sleep. Only buttons wake it up again.
+A stroke counts as playing, and so does tilting in a game that uses the tilt, so Arcade Box doesn't go to sleep. Only buttons wake it up again.
 It works on Linux, where a Joy-Con's motion sensor is a device next to its buttons.
 """
 import collections
@@ -121,6 +126,59 @@ class Counter:
         return stroke
 
 
+def _dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _length_one(v):
+    size = math.hypot(*v)
+    return tuple(c / size for c in v) if size > 1e-6 else (0.0, 0.0, 1.0)
+
+
+class Tilt:
+    """Which way is up, seen from the Joy-Con. Gravity tells, so it never drifts away."""
+    SMOOTH = 0.12       # seconds. More is calmer, less follows faster
+    SHOVED = 0.25       # g more or less than gravity alone: then it's being swung, and says little
+    NEW = 10            # degrees from before, to count as somebody playing
+
+    def __init__(self):
+        self.up = None
+        self.used = False               # does the game look at it?
+        self._played_at = None
+        self.center()
+
+    def add(self, passed, accel):
+        if self.up is None:
+            if any(accel):
+                self.up = self._played_at = _length_one(accel)
+            return
+        if abs(math.hypot(*accel) - 1) < self.SHOVED:
+            part = min(1, passed / self.SMOOTH)
+            self.up = _length_one([u + (a - u) * part for u, a in zip(self.up, _length_one(accel))])
+
+    def center(self):
+        self._straight = up = self.up or (0.0, 0.0, 1.0)
+        # The end with the triggers. When that already points up or down, the back of the buttons takes over
+        end = (1.0, 0.0, 0.0) if abs(up[0]) < 0.8 else (0.0, 0.0, -1.0 if up[0] > 0 else 1.0)
+        along = _dot(end, up)
+        self._end = _length_one([e - u * along for e, u in zip(end, up)])
+        u, e = up, self._end
+        self._left = (u[1] * e[2] - u[2] * e[1], u[2] * e[0] - u[0] * e[2], u[0] * e[1] - u[1] * e[0])
+
+    def degrees(self):
+        self.used = True
+        up = self.up or self._straight
+        straight = _dot(up, self._straight)
+        return tuple(math.degrees(math.atan2(_dot(up, way), straight)) for way in (self._left, self._end))
+
+    def moved(self):
+        """Has somebody tilted it since the last time this said so?"""
+        if not self.used or self.up is None or _dot(self.up, self._played_at) > math.cos(math.radians(self.NEW)):
+            return False
+        self._played_at = self.up
+        return True
+
+
 class Arm:
     """One Joy-Con that's being swung."""
 
@@ -130,6 +188,7 @@ class Arm:
         self.strokes, self.count = [], 0
         self.samples, self.since = 0, time.monotonic()      # readings so far
         self.watching = None            # a function that gets every (seconds passed, accel, gyro)
+        self._tilt = Tilt()
         self._counter, self._at, self._passed, self._lost = Counter(), None, 0.005, False
         self._file = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
 
@@ -145,6 +204,15 @@ class Arm:
     def turned(self):
         """Degrees so far in the stroke that's going on, to show something before it ends."""
         return self._counter.turned if self.swinging else 0.0
+
+    @property
+    def tilt(self):
+        """(lean, lift) in degrees from how it was held at center()."""
+        return self._tilt.degrees()
+
+    def center(self):
+        """How it's held now is straight, whichever way that is."""
+        self._tilt.center()
 
     def update(self, forget=False):
         """Raises OSError when it's gone."""
@@ -179,6 +247,7 @@ class Arm:
         self.samples += 1
         if self.watching:
             self.watching(self._passed, tuple(self.accel), tuple(self.gyro))
+        self._tilt.add(self._passed, self.accel)
         stroke = self._counter.add(self._passed, self.gyro)
         if stroke:
             self.strokes.append(stroke)
@@ -226,7 +295,7 @@ class Motion:
                 arm.update(forget=slept)
             except OSError:
                 self._drop(arm)
-        if self.controls and any(arm.strokes for arm in self.arms):
+        if self.controls and any([arm._tilt.moved() or arm.strokes for arm in self.arms]):
             self.controls.still_playing()
 
     def _side(self, side):

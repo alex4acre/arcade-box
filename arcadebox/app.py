@@ -1138,6 +1138,7 @@ class App:
         for arm in self.motion.arms:
             if again:
                 arm.count = 0
+                arm.center()
                 self.last_strokes.clear()
             if arm.strokes:
                 self.last_strokes[arm.side] = arm.strokes[-1]
@@ -1169,7 +1170,8 @@ class App:
             self.text(f"{last.degrees:.0f}\u00b0 in {last.seconds:.1f} seconds" if last else "Swing it like you're swimming",
                       x + 143, 238, 22, center=True)
             seconds = max(1, time.monotonic() - arm.since)
-            self.text(f"{arm.samples / seconds:.0f} readings a second", x + 143, 262, 18, DIM, center=True)
+            lean, lift = arm.tilt
+            self.text(f"Lean {round(lean):+d}\u00b0   Lift {round(lift):+d}\u00b0   {arm.samples / seconds:.0f} readings/s", x + 143, 262, 18, DIM, center=True)
 
     def draw_health(self):
         self.text("This Pi", 28, 22, 34)
