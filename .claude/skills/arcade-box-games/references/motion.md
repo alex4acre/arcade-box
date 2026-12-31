@@ -1,6 +1,6 @@
 # Motion: games played by swinging a Joy-Con
 
-For Pygame games. MakeCode games get the same through a namespace `ArcadeBox`: see `makecode.md`.
+The examples are for Pygame. MakeCode games get the same through a namespace `ArcadeBox`: see `makecode.md`.
 
 Arcade Box reads the motion sensors and counts strokes with `arcade_motion`, which it provides like `arcade_input`.
 It works on the user's Pi. The first numbers missed slow strokes there, so now it goes by how far the hand turned. **The new

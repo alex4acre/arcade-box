@@ -69,6 +69,7 @@ keeps it fast. Don't draw at 1920 x 1080.
   forgets it can't be left.
 - Don't read `pygame.joystick` or the keyboard yourself. `Controls` knows how each
   Joy-Con is held and set up. For swinging and tilting it, see `motion.md`.
+- For a game where it's held upright instead of sideways, set `controls.upright = True` after making `controls`.
 - `Controls` also tells Arcade Box that somebody is playing. A game without it never sleeps.
 
 ## Pausing, sleeping and leaving

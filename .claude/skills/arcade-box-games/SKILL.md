@@ -1,6 +1,6 @@
 ---
 name: arcade-box-games
-description: "Build, port, fix or check games for Arcade Box, the user's Raspberry Pi game launcher that installs games from their GitHub (alex4acre/arcade-box) and plays MakeCode Arcade and Pygame games with Joy-Cons. Use this whenever the user wants to make or change a game for their arcade, Pi, TV or Joy-Cons, mentions Arcade Box, MakeCode Arcade, pxt.json, Santa Dash, Cryptid Clash, Poppy's Adventure or Brick Bro, asks why a game doesn't show up, won't install, 'can't convert' or crashes on the Pi, or wants the converter to support something new. Use it for motion games too: swimming, swinging, tilting or shaking a Joy-Con. Use it too for changes to Arcade Box itself: its menus, controllers, sound, sleep, TV or updates. Also use it when they ask for 'a game' for the kids without saying what it should run on, before choosing a web page or another engine."
+description: "Build, port, fix or check games for Arcade Box, the user's Raspberry Pi game launcher that installs games from their GitHub (alex4acre/arcade-box) and plays MakeCode Arcade and Pygame games with Joy-Cons. Use this whenever the user wants to make or change a game for their arcade, Pi, TV or Joy-Cons, mentions Arcade Box, MakeCode Arcade, pxt.json, Santa Dash, Cryptid Clash, Poppy's Adventure, Tank Town or Brick Bro, asks why a game doesn't show up, won't install, 'can't convert' or crashes on the Pi, or wants the converter to support something new. Use it for motion games too: swimming, swinging, tilting or shaking a Joy-Con. Use it too for changes to Arcade Box itself: its menus, controllers, sound, sleep, TV or updates. Also use it when they ask for 'a game' for the kids without saying what it should run on, before choosing a web page or another engine."
 ---
 
 # Games for Arcade Box
@@ -27,8 +27,9 @@ games the kids will edit, and Pygame suits everything else.
 To change Arcade Box itself, or to know what happens around a game (starting, sleeping,
 the TV, updates), read `references/arcade-box.md`.
 
-For a game played by moving the Joy-Con (swimming, swinging, tilting), read `references/motion.md` first.
-Arcade Box reads the motion and counts strokes, but it has to be tried on the Pi before building a game on it.
+For a game played by moving the Joy-Con, read `references/motion.md` first. Both kinds of games can count strokes
+(swimming, swinging), follow slow tilting (carrying, balancing, aiming) and have the Joy-Con held upright (a spray can, a
+bat). Have the user try the movement in **System > Controllers > Stroke test** on the Pi before building a game on it.
 
 ## Don't shrink the game to fit
 
@@ -84,7 +85,8 @@ and one menu button (- or +). Rules that follow from that:
 - MENU is for pausing and leaving. Holding it for 2 seconds leaves any game. See **Menus** below.
 - No typing, mouse or touch. For names, let players pick letters with the stick.
 - Say on the screen what the buttons do, with the letters on the buttons.
-- Two players each get their own Joy-Con. The second may drop out or join late.
+- Up to four players each get their own Joy-Con. Others may drop out or join late. Three or four at once hasn't been
+  tried on the Pi, and motion can't tell two left or two right Joy-Cons apart.
 
 **Menus.** Every game needs a way to pause and a visible way out:
 
