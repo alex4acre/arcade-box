@@ -136,8 +136,13 @@ def _length_one(v):
 
 
 class Tilt:
-    """Which way is up, seen from the Joy-Con. Gravity tells, so it never drifts away."""
-    SMOOTH = 0.12       # seconds. More is calmer, less follows faster
+    """Which way is up, seen from the Joy-Con.
+
+    How it turns tells at once, but adds up small mistakes. Gravity never drifts away, but every move of the
+    hand shakes it. So it follows the turning, and gravity slowly corrects that.
+    """
+    SMOOTH = 0.12       # seconds, with gravity alone. More is calmer, less follows faster
+    CORRECT = 0.6       # seconds, when it knows how it turns
     SHOVED = 0.25       # g more or less than gravity alone: then it's being swung, and says little
     NEW = 10            # degrees from before, to count as somebody playing
 
@@ -147,13 +152,17 @@ class Tilt:
         self._played_at = None
         self.center()
 
-    def add(self, passed, accel):
+    def add(self, passed, accel, gyro=None):
         if self.up is None:
             if any(accel):
                 self.up = self._played_at = _length_one(accel)
             return
+        if gyro:
+            # What stays where it is in the room turns the other way, seen from the Joy-Con
+            u, (x, y, z) = self.up, (math.radians(speed) * passed for speed in gyro)
+            self.up = _length_one((u[0] - y * u[2] + z * u[1], u[1] - z * u[0] + x * u[2], u[2] - x * u[1] + y * u[0]))
         if abs(math.hypot(*accel) - 1) < self.SHOVED:
-            part = min(1, passed / self.SMOOTH)
+            part = min(1, passed / (self.CORRECT if gyro else self.SMOOTH))
             self.up = _length_one([u + (a - u) * part for u, a in zip(self.up, _length_one(accel))])
 
     def center(self):
@@ -247,7 +256,7 @@ class Arm:
         self.samples += 1
         if self.watching:
             self.watching(self._passed, tuple(self.accel), tuple(self.gyro))
-        self._tilt.add(self._passed, self.accel)
+        self._tilt.add(self._passed, self.accel, self.gyro)
         stroke = self._counter.add(self._passed, self.gyro)
         if stroke:
             self.strokes.append(stroke)

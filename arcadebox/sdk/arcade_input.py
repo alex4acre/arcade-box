@@ -90,15 +90,11 @@ JOYCON_RIGHT = {
 }
 
 # Held upright instead, like a spray can or a bat, for games that say so with controls.upright.
-# A and B are then the ones it says A and B on. On the left one, those are the right and down
-# buttons. R is the trigger under the finger (ZL or ZR), and L the button over it.
+# Every button stays the one it is in the menus and other games. Only the stick is turned, and L
+# is the long button at the top (L or R), and R the trigger under it (ZL or ZR).
 UPRIGHT_STICK = {"up": ["axis", 1, -1], "down": ["axis", 1, 1], "left": ["axis", 0, -1], "right": ["axis", 0, 1]}
-UPRIGHT = {
-    "left": {**UPRIGHT_STICK, "a": ["button", 10], "b": ["button", 8], "x": ["button", 7], "y": ["button", 9],
-             "l": ["button", 1], "r": ["button", 3], "menu": ["button", 5]},
-    "right": {**UPRIGHT_STICK, "a": ["button", 1], "b": ["button", 0], "x": ["button", 2], "y": ["button", 3],
-              "l": ["button", 5], "r": ["button", 7], "menu": ["button", 8]},
-}
+UPRIGHT = {"left": {**UPRIGHT_STICK, "l": ["button", 1], "r": ["button", 3]},
+           "right": {**UPRIGHT_STICK, "l": ["button", 5], "r": ["button", 7]}}
 
 STICK_THRESHOLD = 0.5
 
@@ -279,9 +275,13 @@ class Controls(Buttons):
         self._first = True
 
     def mapping_for(self, stick):
-        if self._upright and side_of(stick):
-            return UPRIGHT[side_of(stick)]
-        return self.mappings.get(stick.get_guid()) or built_in(stick) or DEFAULT_MAPPING
+        mapping = self.mappings.get(stick.get_guid()) or built_in(stick) or DEFAULT_MAPPING
+        side = side_of(stick) if self._upright else None
+        if not side:
+            return mapping
+        # Something of their own on the shoulder buttons stays there
+        taken = [source for action, source in mapping.items() if action in ("a", "b", "x", "y", "menu")]
+        return {**mapping, **{a: source for a, source in UPRIGHT[side].items() if source not in taken}}
 
     def knows(self, stick):
         """Is it ready to use, without Controller setup?"""

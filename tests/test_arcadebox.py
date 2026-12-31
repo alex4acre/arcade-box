@@ -1270,26 +1270,33 @@ def test_joycons_are_sideways(monkeypatch, side, pushes, a, b):
     assert controls.knows(stick) and controls.has("x") and controls.has("r")
 
 
-@pytest.mark.parametrize("side, a, b", [("left", 10, 8), ("right", 1, 0)])
-def test_joycons_held_upright(monkeypatch, side, a, b):
+@pytest.mark.parametrize("side, a, shoulder, trigger", [("left", 8, 1, 3), ("right", 2, 5, 7)])
+def test_joycons_held_upright(monkeypatch, side, a, shoulder, trigger):
     pygame.display.init()
     pygame.display.set_mode((10, 10))
     stick, other = joycon(side), FakeStick()
     monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: [stick, other])
     controls = Controls()
     sideways, plain = controls.mapping_for(stick), controls.mapping_for(other)
-    controls.mappings[stick.get_guid()] = {"a": ["button", 6]}      # their own setup is for sideways
+
+    def held(button):
+        stick.buttons = [int(i == button) for i in range(11)]
+        controls.update([])
+        return controls._held
     controls.upright = True
     for name, axes in {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}.items():
         stick.axes = list(axes)
         controls.update([])
         assert controls._held == {name}
     stick.axes = [0, 0]
-    for button, name in ((a, "a"), (b, "b"), (3 if side == "left" else 7, "r")):
-        stick.buttons = [int(i == button) for i in range(11)]
-        controls.update([])
-        assert controls._held == {name}
+    assert held(a) == {"a"}, "the same button as in the menus"
+    assert held(shoulder) == {"l"} and held(trigger) == {"r"}
     assert controls.has("x") and controls.mapping_for(other) == plain
+
+    # Their own setup counts too, also when it uses a shoulder button
+    own = {action: source for action, source in sideways.items() if action not in ("l", "r")}
+    controls.mappings[stick.get_guid()] = {**own, "a": ["button", 6], "b": ["button", trigger]}
+    assert held(6) == {"a"} and held(trigger) == {"b"} and held(shoulder) == {"l"}
     del controls.mappings[stick.get_guid()]
     controls.upright = False
     assert controls.mapping_for(stick) == sideways
@@ -2060,6 +2067,31 @@ def test_tilt_however_it_is_held(held):
         assert abs(found[i] - math.degrees(0.5)) < 0.5 and abs(found[1 - i]) < 0.5
 
 
+def test_tilt_with_turning_is_quick_and_calm():
+    """A shaking hand turns the Joy-Con 40 degrees in a quarter of a second, and keeps it there."""
+    def play(use_gyro):
+        tilt, before, late, shaky = arcade_motion.Tilt(), tilted(0, 0), 0, 0
+        for i in range(600):
+            t = i * 0.005
+            lean = 40 * min(1, max(0, t - 1) / 0.25)
+            up = tilted(lean, 0)
+            change = [(b - a) / 0.005 for a, b in zip(before, up)]
+            # The turning that moves up like this, and a sensor that's always 1 degree per second off
+            gyro = [math.degrees(change[(k + 1) % 3] * up[(k + 2) % 3] - change[(k + 2) % 3] * up[(k + 1) % 3]) + 1 for k in range(3)]
+            before = up
+            shake = 0.15 * math.sin(2 * math.pi * 4 * t)
+            tilt.add(0.005, [up[0], up[1] + shake, up[2]], gyro if use_gyro else None)
+            if t > 2:
+                shaky = max(shaky, abs(tilt.degrees()[0] - lean))
+            elif t > 1.02:
+                late = max(late, abs(tilt.degrees()[0] - lean))
+        return late, shaky
+    late, shaky = play(True)
+    assert late < 3 and shaky < 2
+    before = play(False)
+    assert before[0] > 3 * late and before[1] > shaky
+
+
 def test_careful_tilting_keeps_it_awake(sensors, stick, tmp_path, monkeypatch):
     pygame.display.init()
     pygame.display.set_mode((10, 10))
@@ -2071,9 +2103,10 @@ def test_careful_tilting_keeps_it_awake(sensors, stick, tmp_path, monkeypatch):
 
     def hold(lean):
         x, y, z = (int(v * 4096) for v in tilted(lean, 0))
-        for _ in range(100):
+        for i in range(1000):       # no turning in these readings, so gravity needs a while
             sensors.send(LEFT, (3, 0, x), (3, 1, y), (3, 2, z), (0, 0, 0))
-        motion.update()
+            if i % 100 == 99:
+                motion.update()
     motion.update()
     hold(0)
     hold(30)

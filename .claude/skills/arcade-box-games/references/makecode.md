@@ -101,8 +101,9 @@ namespace ArcadeBox {
 ```
 
 `ArcadeBox.upright(true)` at the start is for games where the Joy-Con is held upright, like a can or a bat. The stick
-then fits that, A and B are the buttons with A and B printed on them (right and down on the left Joy-Con), and `r` is
-the trigger, ZL or ZR. In a game for one, the motion comes from the Joy-Con that pressed something last.
+then fits that, and the buttons stay the ones they are in the menus, also when somebody set up their own. `l` is the
+long button at the top (L or R), and `r` the trigger under it (ZL or ZR). In a game for one, the motion comes from the
+Joy-Con that pressed something last.
 
 ## Pausing and sleeping
 

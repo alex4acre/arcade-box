@@ -47,8 +47,8 @@ for arm in (motion.left, motion.right):     # None while that Joy-Con isn't conn
 
 ## Slow and careful: carrying, balancing, steering
 
-Don't use strokes for this: they ignore slow movement on purpose. Use the tilt, which comes from gravity, so it's
-steady and never drifts.
+Don't use strokes for this: they ignore slow movement on purpose. Use the tilt, which follows how the Joy-Con turns and
+is corrected by gravity, so it's quick, steady and never drifts.
 
 ```python
 arm.center()                    # how it's held now is straight. When the player presses A to pick something up
@@ -58,8 +58,9 @@ if abs(lean) < 3:
 sofa_x += lean / 30 * speed     # gentle near the middle
 ```
 
+- Don't center at the press of a button: the hand is still moving. Wait until `arm.speed` was low for a moment.
 - Any way of holding it works after `center()`. Do it again every time something is picked up, and let a button do it too.
-- Good up to about 60 degrees each way. It's smoothed over about an eighth of a second, and holds still during a jolt.
+- Good up to about 60 degrees each way. It follows at once, and holds still during a jolt.
 - It can't tell turning flat on a table (like a compass), or how high a hand is. Use the stick or a button for those.
 - Tilting more than 10 degrees keeps Arcade Box awake, but only in a game that reads `arm.tilt`. Don't work with `arm.accel` yourself.
 - Two people carrying together: `motion.of(player)` for each, or `motion.left` and `motion.right`.
@@ -73,7 +74,7 @@ sofa_x += lean / 30 * speed     # gentle near the middle
 - **Two Joy-Cons are two players** in `Controls`, in the order they connected. A swimmer with one in each hand is both of them:
   use `motion.left` and `motion.right`, and `controls` itself (everybody together) for the buttons.
 - **The stick's directions are for a sideways Joy-Con.** If it's held upright, set `controls.upright = True` (`ArcadeBox.upright(true)`
-  in MakeCode). Then the stick fits, and A and B are the ones with those letters on them.
+  in MakeCode). Then the stick fits. The buttons stay the ones they are in the menus.
 - When an arm becomes `None` in the middle of a race, pause and say which Joy-Con is missing.
 - Have buttons as another way to play (L and R for the arms). `check_game.py` can't swing, so it's also how to test the game.
 - Before playing, show: wrist straps on, room around you. Never in or near real water.
