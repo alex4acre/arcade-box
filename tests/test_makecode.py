@@ -571,6 +571,40 @@ def test_two_players(install, home, two):
         assert saved["a1"] == 1, "any controller plays a game for one"
 
 
+def test_blit(install, home):
+    """Stretching a part of a picture, over the edges and with holes."""
+    game = install("""
+        const from = image.create(3, 2)     // 1 0 3
+        from.setPixel(0, 0, 1)              // 4 5 6
+        from.setPixel(2, 0, 3)
+        from.fillRect(0, 1, 1, 1, 4)
+        from.fillRect(1, 1, 1, 1, 5)
+        from.fillRect(2, 1, 1, 1, 6)
+        function look(on: Image) {
+            let s = ""
+            for (let y = 0; y < on.height; y++) for (let x = 0; x < on.width; x++) s += on.getPixel(x, y)
+            return s
+        }
+        function fresh() { const on = image.create(4, 4); on.fill(9); return on }
+        const twice = fresh()
+        twice.blit(0, 0, 4, 4, from, 1, 0, 2, 2, true, false)
+        settings.writeString("twice", look(twice))
+        const solid = fresh()
+        solid.blit(-2, 1, 6, 2, from, 0, 0, 3, 2, false, false)
+        settings.writeString("solid", look(solid))
+        const near = fresh()
+        near.blit(-1000, -3000, 3000, 4000, from, 0, 0, 3, 2, true, false)
+        settings.writeString("near", look(near))
+        const empty = image.create(4, 4)
+        settings.writeString("check", empty.blit(0, 0, 3, 2, from, 0, 0, 3, 2, true, true) + "," + near.blit(0, 0, 3, 2, from, 0, 0, 3, 2, true, true))
+    """ + STOP)
+    saved, _ = run(game, home)
+    assert saved["twice"] == "9933" "9933" "5566" "5566"
+    assert saved["solid"] == "9999" "0033" "5566" "9999"
+    assert saved["near"] == "5" * 16
+    assert saved["check"] == "false,true"
+
+
 MOVING = """
 import types
 import arcade_motion, makecode as m

@@ -385,6 +385,33 @@ class Image:
         self.surface.fill(0, (int(x), int(y), other.width, other.height))
         self.drawTransparentImage(other, x, y)
 
+    def blit(self, x, y, w, h, src, sx, sy, sw, sh, transparent, check):
+        """Draws a part of src, stretched. With check it only says whether that would touch something."""
+        x, y, w, h, sx, sy, sw, sh = map(int, (x, y, w, h, sx, sy, sw, sh))
+        if w <= 0 or h <= 0 or sw <= 0 or sh <= 0:
+            return False
+        # Only the source pixels that end up in the picture: something very near can be huge
+        left, right = max(0, sx, sx - x * sw // w - 1), min(src.width, sx + sw, sx + (self.width - x) * sw // w + 2)
+        top, bottom = max(0, sy, sy - y * sh // h - 1), min(src.height, sy + sh, sy + (self.height - y) * sh // h + 2)
+        if left >= right or top >= bottom:
+            return False
+        # Pixel n of the source starts here, rounded up as MakeCode does
+        x0, x1 = -(-(left - sx) * w // sw), -(-(right - sx) * w // sw)
+        y0, y1 = -(-(top - sy) * h // sh), -(-(bottom - sy) * h // sh)
+        if x0 >= x1 or y0 >= y1:
+            return False
+        part = src.surface.subsurface((left, top, right - left, bottom - top))
+        if part.get_size() != (x1 - x0, y1 - y0):
+            part = pygame.transform.scale(part, (x1 - x0, y1 - y0))
+        at = x + x0, y + y0
+        if check:
+            part.set_colorkey(0)
+            return self.mask().overlap(pygame.mask.from_surface(part), at) is not None
+        part.set_colorkey(0 if transparent else None)
+        self.surface.blit(part, at)
+        self._mask = self._box = self._pixels = None
+        return False
+
     def flipX(self):
         self._replace(pygame.transform.flip(self.surface, True, False))
 

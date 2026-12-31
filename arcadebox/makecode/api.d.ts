@@ -145,6 +145,8 @@ declare namespace Math {
 interface Image {
     readonly width: number
     readonly height: number
+    blit(xDst: number, yDst: number, wDst: number, hDst: number, src: Image, xSrc: number, ySrc: number, wSrc: number, hSrc: number,
+        transparent: boolean, check: boolean): boolean
     clone(): Image
     copyFrom(from: Image): void
     doubled(): Image
