@@ -18,6 +18,8 @@ For slow, careful games, such as carrying or balancing something, use the tilt i
     arm.center()                                # how it's held now is straight. Do this at the start
     lean, lift = arm.tilt                       # degrees: right is +, and the end with the triggers up is +
 
+    arm.heading                                 # degrees it points to the right, for aiming at the screen
+
 arm.speed is how fast it turns right now, in degrees per second, and arm.turned how far this
 stroke has gone, so a slow one can already do something. arm.accel (in g, with
 gravity in it) and arm.gyro are the plain numbers: x points to the triggers, y to the left,
@@ -188,6 +190,46 @@ class Tilt:
         return True
 
 
+class Heading:
+    """Which way it points, left or right, like a compass that starts at 0.
+
+    Gravity can't tell that, only adding up how it turns can. Every sensor says it turns a tiny bit when it
+    doesn't, so that is measured all the time: what's left over while the hand keeps still.
+    """
+    CALM = 0.3          # seconds, to look past a shaky hand
+    STILL = 2.5         # degrees per second. More is really turning
+    LEARN = 3           # seconds
+    MOST = 6            # degrees per second. A sensor isn't worse than this, so it's looked for up to here at first
+
+    def __init__(self):
+        self.degrees = 0.0
+        self.used = False
+        self._played_at = 0.0
+        self._calm, self._off, self._learned = [0.0] * 3, [0.0] * 3, 0.0
+
+    def add(self, passed, gyro, up):
+        for i, speed in enumerate(gyro):
+            self._calm[i] += (speed - self._calm[i]) * min(1, passed / self.CALM)
+        still = self.STILL if self._learned > self.LEARN else self.MOST
+        if all(abs(c - o) < still for c, o in zip(self._calm, self._off)):
+            self._learned += passed
+            for i, speed in enumerate(gyro):
+                off = self._off[i] + (speed - self._off[i]) * passed / self.LEARN
+                self._off[i] = max(-self.MOST, min(self.MOST, off))
+        # Around the line that goes straight up, however it's held. To the right is +
+        self.degrees -= _dot([speed - off for speed, off in zip(gyro, self._off)], up) * passed
+
+    def center(self):
+        self.degrees = self._played_at = 0.0
+
+    def moved(self):
+        """Like Tilt.moved()"""
+        if not self.used or abs(self.degrees - self._played_at) < Tilt.NEW:
+            return False
+        self._played_at = self.degrees
+        return True
+
+
 class Arm:
     """One Joy-Con that's being swung."""
 
@@ -197,7 +239,7 @@ class Arm:
         self.strokes, self.count = [], 0
         self.samples, self.since = 0, time.monotonic()      # readings so far
         self.watching = None            # a function that gets every (seconds passed, accel, gyro)
-        self._tilt = Tilt()
+        self._tilt, self._heading = Tilt(), Heading()
         self._counter, self._at, self._passed, self._lost = Counter(), None, 0.005, False
         self._file = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
 
@@ -219,9 +261,16 @@ class Arm:
         """(lean, lift) in degrees from how it was held at center()."""
         return self._tilt.degrees()
 
+    @property
+    def heading(self):
+        """Degrees it points to the right of where it pointed at center(). An arm that moves sideways turns too."""
+        self._heading.used = True
+        return self._heading.degrees
+
     def center(self):
         """How it's held now is straight, whichever way that is."""
         self._tilt.center()
+        self._heading.center()
 
     def update(self, forget=False):
         """Raises OSError when it's gone."""
@@ -257,6 +306,8 @@ class Arm:
         if self.watching:
             self.watching(self._passed, tuple(self.accel), tuple(self.gyro))
         self._tilt.add(self._passed, self.accel, self.gyro)
+        if self._tilt.up:
+            self._heading.add(self._passed, self.gyro, self._tilt.up)
         stroke = self._counter.add(self._passed, self.gyro)
         if stroke:
             self.strokes.append(stroke)
@@ -304,7 +355,7 @@ class Motion:
                 arm.update(forget=slept)
             except OSError:
                 self._drop(arm)
-        if self.controls and any([arm._tilt.moved() or arm.strokes for arm in self.arms]):
+        if self.controls and any([arm._tilt.moved() or arm._heading.moved() or arm.strokes for arm in self.arms]):
             self.controls.still_playing()
 
     def _side(self, side):

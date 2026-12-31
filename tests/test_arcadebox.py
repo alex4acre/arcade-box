@@ -1957,12 +1957,12 @@ class FakeSensors:
         for event in events:
             os.write(self.pipes[name], arcade_motion.EVENT.pack(0, 0, *event))
 
-    def turn(self, name, speeds):
-        """One reading each, 5 milliseconds apart."""
+    def turn(self, name, speeds, axis=3):
+        """One reading each, 5 milliseconds apart. It lies on a table: axis 5 turns it there, like a compass."""
         for speed in speeds:
             self.times[name] += 5000
             at = (self.times[name] + 2 ** 31) % 2 ** 32 - 2 ** 31       # 32 bits, like the real one
-            self.send(name, (4, 5, at), (3, 3, int(speed * 14247)), (3, 2, 4096), (0, 0, 0))
+            self.send(name, (4, 5, at), (3, axis, int(speed * 14247)), (3, 2, 4096), (0, 0, 0))
 
 
 SWING = [500 * math.sin(math.pi * i / 100) for i in range(101)] + [0] * 40
@@ -2090,6 +2090,46 @@ def test_tilt_with_turning_is_quick_and_calm():
     assert late < 3 and shaky < 2
     before = play(False)
     assert before[0] > 3 * late and before[1] > shaky
+
+
+@pytest.mark.parametrize("off", [(1.2, -1, 0.8), (4, -4, 4)])
+@pytest.mark.parametrize("up", [(1, 0, 0), (0, 0, 1), (0.9, 0.3, 0.3), (0, -1, 0)])
+def test_heading_follows_and_stays(up, off):
+    """A shaky hand and a sensor that's a bit off, held in any way."""
+    up = arcade_motion._length_one(up)
+    heading, real = arcade_motion.Heading(), 0
+
+    def play(seconds, right):
+        nonlocal real
+        for i in range(int(seconds * 200)):
+            speed = right + 6 * math.sin(i * 0.005 * 30)
+            heading.add(0.005, [-speed * u + o for u, o in zip(up, off)], up)
+            real += right * 0.005
+    play(12, 0)
+    heading.center()
+    for seconds, right in ((0.3, 100), (20, 0), (0.5, -120), (5, 0), (4, 8), (5, 0)):
+        play(seconds, right)
+        assert abs(heading.degrees - real) < 4, (seconds, right)
+    assert abs(real - 2) < 0.1
+
+
+def test_pointing_keeps_it_awake(sensors, monkeypatch):
+    pygame.display.init()
+    pygame.display.set_mode((10, 10))
+    sensors.connect(LEFT)
+    controls, told = Controls(), []
+    controls.still_playing = lambda: told.append(1)
+    motion = arcade_motion.Motion(controls)
+    motion.update()
+    assert motion.left.heading == 0
+    sensors.turn(LEFT, [0] * 100)
+    motion.update()
+    assert not told
+    for _ in range(4):          # 40 degrees to the left, slower than a stroke
+        sensors.turn(LEFT, [40] * 50, axis=5)
+        motion.update()
+    assert told and abs(motion.left.heading + 40) < 2
+    motion.close()
 
 
 def test_careful_tilting_keeps_it_awake(sensors, stick, tmp_path, monkeypatch):

@@ -2972,7 +2972,7 @@ def _pause_menu(display, controls, own_menu=False):
 
 class _Moving:
     """Joy-Cons that are tilted and swung. Only looks at the sensors in games that ask."""
-    NAMES = ("hasMotion", "center", "lean", "lift", "turned", "turnSpeed", "stroke")
+    NAMES = ("hasMotion", "center", "lean", "lift", "heading", "turned", "turnSpeed", "stroke")
 
     def __init__(self):
         self.motion = self.controls = None
@@ -3027,6 +3027,7 @@ def _extras(controls):
         "ArcadeBox_center": with_arm(lambda arm: arm.center(), None),
         "ArcadeBox_lean": with_arm(lambda arm: arm.tilt[0]),
         "ArcadeBox_lift": with_arm(lambda arm: arm.tilt[1]),
+        "ArcadeBox_heading": with_arm(lambda arm: arm.heading),
         "ArcadeBox_turned": with_arm(lambda arm: arm.turned),
         "ArcadeBox_turnSpeed": with_arm(lambda arm: arm.speed),
         "ArcadeBox_stroke": with_arm(lambda arm: max((s.degrees / max(s.seconds, 0.01) for s in arm.strokes), default=0)),

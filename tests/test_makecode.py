@@ -613,7 +613,7 @@ from arcade_input import Controls
 class FakeMotion:
     def __init__(self, controls):
         self.arms, self.n = [], 0
-        self.arm = types.SimpleNamespace(tilt=(12.5, -30.0), turned=70.0, speed=400.0, strokes=[], center=self.center)
+        self.arm = types.SimpleNamespace(tilt=(12.5, -30.0), heading=8.0, turned=70.0, speed=400.0, strokes=[], center=self.center)
     def center(self):
         self.arm.tilt = (0.0, 0.0)
     def update(self):
@@ -644,6 +644,7 @@ def test_moving_a_joycon(install, home):
             export function center(player: number): void { }
             export function lean(player: number): number { return 0 }
             export function lift(player: number): number { return 0 }
+            export function heading(player: number): number { return 0 }
             export function turned(player: number): number { return 0 }
             export function turnSpeed(player: number): number { return 0 }
             export function stroke(player: number): number { return 0 }
@@ -654,7 +655,7 @@ def test_moving_a_joycon(install, home):
             frames++
             if (frames == 2) { ArcadeBox.upright(true); settings.writeString("without", ArcadeBox.hasMotion(0) + "," + ArcadeBox.lean(0)) }
             if (frames == 15) {
-                seen = ArcadeBox.hasMotion(0) + "," + ArcadeBox.lean(0) + "," + ArcadeBox.lift(0) + "," + ArcadeBox.turned(0) + "," + ArcadeBox.turnSpeed(0)
+                seen = ArcadeBox.hasMotion(0) + "," + ArcadeBox.lean(0) + "," + ArcadeBox.lift(0) + "," + ArcadeBox.turned(0) + "," + ArcadeBox.turnSpeed(0) + "," + ArcadeBox.heading(0)
                 settings.writeString("with", seen)
                 ArcadeBox.center(0)
                 settings.writeNumber("centered", ArcadeBox.lean(0))
@@ -666,7 +667,7 @@ def test_moving_a_joycon(install, home):
     game.manifest.type, game.manifest.main = "pygame", "main.py"
     saved, error = run(game, home)
     assert error == ""
-    assert saved["without"] == "false,0" and saved["with"] == "true,12.5,-30,70,400"
+    assert saved["without"] == "false,0" and saved["with"] == "true,12.5,-30,70,400,8"
     assert saved["centered"] == 0 and round(saved["stroke"]) == 300
 
 

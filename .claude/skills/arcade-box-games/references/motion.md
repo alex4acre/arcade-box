@@ -61,7 +61,10 @@ sofa_x += lean / 30 * speed     # gentle near the middle
 - Don't center at the press of a button: the hand is still moving. Wait until `arm.speed` was low for a moment.
 - Any way of holding it works after `center()`. Do it again every time something is picked up, and let a button do it too.
 - Good up to about 60 degrees each way. It follows at once, and holds still during a jolt.
-- It can't tell turning flat on a table (like a compass), or how high a hand is. Use the stick or a button for those.
+- The tilt can't tell pointing left and right (like a compass). `arm.heading` does: degrees to the right since `center()`. It adds
+  up small mistakes, so let a button center it. Nothing can tell where or how high a hand is.
+- **Aiming at the screen:** across from `heading`, and up and down from the tilt. People expect the aim to follow the hand, not
+  sideways tilting. Hands hold a Joy-Con turned by up to 60 degrees, so "up" comes out diagonal: ask for aiming up once at the start.
 - Tilting more than 10 degrees keeps Arcade Box awake, but only in a game that reads `arm.tilt`. Don't work with `arm.accel` yourself.
 - Two people carrying together: `motion.of(player)` for each, or `motion.left` and `motion.right`.
 - Which way is + hasn't been checked on a real Joy-Con. Look at Lean and Lift in Stroke test (A centers it) before relying on it.

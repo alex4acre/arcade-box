@@ -93,6 +93,7 @@ namespace ArcadeBox {
     export function center(player: number): void { }                        // how it's held now is straight
     export function lean(player: number): number { return 0 }               // degrees, right is +
     export function lift(player: number): number { return 0 }               // degrees, triggers up is +
+    export function heading(player: number): number { return 0 }            // degrees it points to the right
     export function turned(player: number): number { return 0 }             // degrees so far in this stroke
     export function turnSpeed(player: number): number { return 0 }          // degrees a second, now
     export function stroke(player: number): number { return 0 }             // average speed of a stroke that just ended, or 0
