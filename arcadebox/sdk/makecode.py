@@ -29,6 +29,7 @@ import pygame
 import game_shown
 import makecode_font
 from arcade_input import Controls
+from arcade_motion import Motion
 
 try:
     import numpy
@@ -2942,6 +2943,69 @@ def _pause_menu(display, controls, own_menu=False):
     return choice == "GAME MENU"
 
 
+class _Moving:
+    """Joy-Cons that are tilted and swung. Only looks at the sensors in games that ask."""
+    NAMES = ("hasMotion", "center", "lean", "lift", "turned", "turnSpeed", "stroke")
+
+    def __init__(self):
+        self.motion = self.controls = None
+        self.together, self.last = True, 0
+
+    def start(self, controls, together, wanted):
+        """At every start of the game. The sensors stay open when it restarts."""
+        self.controls, self.together, self.last = controls, together, 0
+        if wanted and not self.motion:
+            self.motion = Motion(controls)
+
+    def update(self):
+        if self.motion:
+            self.motion.update()
+            for i, player in enumerate(self.controls.players):
+                if any(player.pressed(a) for a in ("up", "down", "left", "right", "a", "b", "x", "y", "l", "r")):
+                    self.last = i
+
+    def arm(self, player):
+        """The Joy-Con of a player, or None. In a game for one, that's the one that pressed something last."""
+        if not self.motion or not self.motion.arms:
+            return None
+        if not self.together:
+            return self.motion.of(self.controls.players[int(player)])
+        if player:
+            return None
+        return self.motion.of(self.controls.players[self.last]) or next(iter(self.motion.arms), None)
+
+    def stop(self):
+        if self.motion:
+            self.motion.close()
+            self.motion = None
+
+
+_moving = _Moving()
+
+
+def _extras(controls):
+    """What MakeCode doesn't have. A game can ask for it with a namespace ArcadeBox of its own,
+    whose functions do nothing in MakeCode and are replaced by these."""
+    def with_arm(use, otherwise=0):
+        def ask(player):
+            arm = _moving.arm(player)
+            return use(arm) if arm else otherwise
+        return ask
+
+    return {
+        "ArcadeBox_held": lambda player, button: controls.players[int(player)].held(button),
+        "ArcadeBox_has": lambda player, button: controls.players[int(player)].has(button),
+        "ArcadeBox_upright": lambda on: setattr(controls, "upright", bool(on)),
+        "ArcadeBox_hasMotion": with_arm(lambda arm: True, False),
+        "ArcadeBox_center": with_arm(lambda arm: arm.center(), None),
+        "ArcadeBox_lean": with_arm(lambda arm: arm.tilt[0]),
+        "ArcadeBox_lift": with_arm(lambda arm: arm.tilt[1]),
+        "ArcadeBox_turned": with_arm(lambda arm: arm.turned),
+        "ArcadeBox_turnSpeed": with_arm(lambda arm: arm.speed),
+        "ArcadeBox_stroke": with_arm(lambda arm: max((s.degrees / max(s.seconds, 0.01) for s in arm.strokes), default=0)),
+    }
+
+
 def _play(folder, files, display, controls):
     """One go at the game, until it restarts or the player leaves."""
     global rt, screen, _alive, _woken
@@ -2954,20 +3018,21 @@ def _play(folder, files, display, controls):
     screen = Image(W, H)
     names = {k: v for k, v in globals().items() if not k.startswith("_") and k not in PRIVATE}
     names["__name__"], names["screen"] = "game", screen
+    code = "\n".join((folder / f).read_text(encoding="utf-8") for f in files)
+    # In a game for one, any controller will do.
+    together = not re.search(r"\bcontroller\.player[234]\b", code)
+    controls.upright = False
+    _moving.start(controls, together, re.search(rf"\bArcadeBox_({'|'.join(_moving.NAMES)})\b", code))
+    extras = _extras(controls)
 
     def load():
         for file in files:
             path = folder / file
             exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), names)
-            # MakeCode has no X, Y, L and R. A game can ask for them with a namespace
-            # ArcadeBox of its own, whose functions do nothing in MakeCode.
-            if "ArcadeBox_held" in names:
-                names["ArcadeBox_held"] = lambda player, button: controls.players[int(player)].held(button)
-            if "ArcadeBox_has" in names:
-                names["ArcadeBox_has"] = lambda player, button: controls.players[int(player)].has(button)
+            for name, does in extras.items():
+                if name in names:
+                    names[name] = does
     _start(load)
-    # In a game for one, any controller will do.
-    together = not any(re.search(r"\bcontroller\.player[234]\b", (folder / f).read_text(encoding="utf-8")) for f in files)
     cover = Path(os.environ["ARCADE_SAVE_DIR"]) / "cover.png" if "ARCADE_SAVE_DIR" in os.environ else None
 
     next_frame = _clock()
@@ -2991,6 +3056,7 @@ def _play(folder, files, display, controls):
                     for player in own_menu:
                         player.menu.update(down, events=rt.dialog is None)
             continue
+        _moving.update()
         for player, pressing in zip(_controllers, controls.players):
             if together and player is controller:
                 pressing = controls
@@ -3023,7 +3089,7 @@ def _play(folder, files, display, controls):
 
 
 # names in this file that games shouldn't see
-PRIVATE = set("""game_shown makecode_animation makecode_effects base64 functools json math os random re signal struct sys threading time types Path pygame makecode_font Controls numpy W H FRAME
+PRIVATE = set("""game_shown makecode_animation makecode_effects base64 functools json math os random re signal struct sys threading time types Path pygame makecode_font Controls Motion numpy W H FRAME
 RATE DEFAULT_PALETTE Font PRIVATE run rt screen annotations parseColor""".split())
 
 
@@ -3059,4 +3125,5 @@ def run(folder, files, title="", palette=None):
                 music.level = 128
             _stop_tasks()
     finally:
+        _moving.stop()
         pygame.quit()

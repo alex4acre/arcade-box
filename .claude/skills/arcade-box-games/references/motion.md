@@ -1,6 +1,6 @@
 # Motion: games played by swinging a Joy-Con
 
-Pygame games only. The MakeCode converter has no accelerometer.
+For Pygame games. MakeCode games get the same through a namespace `ArcadeBox`: see `makecode.md`.
 
 Arcade Box reads the motion sensors and counts strokes with `arcade_motion`, which it provides like `arcade_input`.
 It works on the user's Pi. The first numbers missed slow strokes there, so now it goes by how far the hand turned. **The new
@@ -72,8 +72,8 @@ sofa_x += lean / 30 * speed     # gentle near the middle
 - `update()` throws away what happened while the game was asleep, or not calling it for a second.
 - **Two Joy-Cons are two players** in `Controls`, in the order they connected. A swimmer with one in each hand is both of them:
   use `motion.left` and `motion.right`, and `controls` itself (everybody together) for the buttons.
-- **The stick's directions are for a sideways Joy-Con.** Held upright, in a swimming hand, they're turned. For menus, say to hold
-  it sideways, or let A do everything during a race.
+- **The stick's directions are for a sideways Joy-Con.** If it's held upright, set `controls.upright = True` (`ArcadeBox.upright(true)`
+  in MakeCode). Then the stick fits, and A and B are the ones with those letters on them.
 - When an arm becomes `None` in the middle of a race, pause and say which Joy-Con is missing.
 - Have buttons as another way to play (L and R for the arms). `check_game.py` can't swing, so it's also how to test the game.
 - Before playing, show: wrist straps on, room around you. Never in or near real water.

@@ -1270,6 +1270,31 @@ def test_joycons_are_sideways(monkeypatch, side, pushes, a, b):
     assert controls.knows(stick) and controls.has("x") and controls.has("r")
 
 
+@pytest.mark.parametrize("side, a, b", [("left", 10, 8), ("right", 1, 0)])
+def test_joycons_held_upright(monkeypatch, side, a, b):
+    pygame.display.init()
+    pygame.display.set_mode((10, 10))
+    stick, other = joycon(side), FakeStick()
+    monkeypatch.setattr("arcadebox.sdk.arcade_input.open_sticks", lambda: [stick, other])
+    controls = Controls()
+    sideways, plain = controls.mapping_for(stick), controls.mapping_for(other)
+    controls.mappings[stick.get_guid()] = {"a": ["button", 6]}      # their own setup is for sideways
+    controls.upright = True
+    for name, axes in {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}.items():
+        stick.axes = list(axes)
+        controls.update([])
+        assert controls._held == {name}
+    stick.axes = [0, 0]
+    for button, name in ((a, "a"), (b, "b"), (3 if side == "left" else 7, "r")):
+        stick.buttons = [int(i == button) for i in range(11)]
+        controls.update([])
+        assert controls._held == {name}
+    assert controls.has("x") and controls.mapping_for(other) == plain
+    del controls.mappings[stick.get_guid()]
+    controls.upright = False
+    assert controls.mapping_for(stick) == sideways
+
+
 def test_look_at_the_buttons(app, monkeypatch):
     """Standard and custom next to each other, and going back keeps the custom ones."""
     stick, guid = joycon("left"), JOYCONS["left"]

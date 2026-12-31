@@ -571,6 +571,71 @@ def test_two_players(install, home, two):
         assert saved["a1"] == 1, "any controller plays a game for one"
 
 
+MOVING = """
+import types
+import arcade_motion, makecode as m
+from arcade_input import Controls
+
+class FakeMotion:
+    def __init__(self, controls):
+        self.arms, self.n = [], 0
+        self.arm = types.SimpleNamespace(tilt=(12.5, -30.0), turned=70.0, speed=400.0, strokes=[], center=self.center)
+    def center(self):
+        self.arm.tilt = (0.0, 0.0)
+    def update(self):
+        self.n += 1
+        self.arms = [self.arm] if self.n > 10 else []
+        self.arm.strokes = [arcade_motion.Stroke(90, 0.3)] if self.n == 20 else []
+    def of(self, player):
+        return None
+    def close(self):
+        print("closed")
+class Fake(Controls):
+    n = 0
+    def update(self, events):
+        self.n += 1
+        if self.n > 60:
+            assert self.upright
+            self.quit = True
+m.Controls, m.Motion = Fake, FakeMotion
+m.run("_pygame", ["main.py"])
+"""
+
+
+def test_moving_a_joycon(install, home):
+    game = install("""
+        namespace ArcadeBox {
+            export function upright(on: boolean): void { }
+            export function hasMotion(player: number): boolean { return false }
+            export function center(player: number): void { }
+            export function lean(player: number): number { return 0 }
+            export function lift(player: number): number { return 0 }
+            export function turned(player: number): number { return 0 }
+            export function turnSpeed(player: number): number { return 0 }
+            export function stroke(player: number): number { return 0 }
+        }
+        let frames = 0
+        let seen = ""
+        game.onUpdate(() => {
+            frames++
+            if (frames == 2) { ArcadeBox.upright(true); settings.writeString("without", ArcadeBox.hasMotion(0) + "," + ArcadeBox.lean(0)) }
+            if (frames == 15) {
+                seen = ArcadeBox.hasMotion(0) + "," + ArcadeBox.lean(0) + "," + ArcadeBox.lift(0) + "," + ArcadeBox.turned(0) + "," + ArcadeBox.turnSpeed(0)
+                settings.writeString("with", seen)
+                ArcadeBox.center(0)
+                settings.writeNumber("centered", ArcadeBox.lean(0))
+            }
+            if (ArcadeBox.stroke(0) > 0) settings.writeNumber("stroke", ArcadeBox.stroke(0))
+        })
+    """)
+    (game.folder / "main.py").write_text(MOVING)
+    game.manifest.type, game.manifest.main = "pygame", "main.py"
+    saved, error = run(game, home)
+    assert error == ""
+    assert saved["without"] == "false,0" and saved["with"] == "true,12.5,-30,70,400"
+    assert saved["centered"] == 0 and round(saved["stroke"]) == 300
+
+
 PAUSED = """
 import sys, types
 import pygame, makecode as m

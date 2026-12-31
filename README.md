@@ -248,6 +248,10 @@ namespace ArcadeBox {
 }
 ```
 
+The same way, a game can use how a Joy-Con is tilted and swung, and have it held upright instead of
+sideways: `upright`, `hasMotion`, `center`, `lean`, `lift`, `turned`, `turnSpeed` and `stroke`. They're explained in
+`.claude/skills/arcade-box-games/references/makecode.md`.
+
 **Games are programs that run on your computer.** Only use GitHub names you trust.
 
 ## Adding other platforms

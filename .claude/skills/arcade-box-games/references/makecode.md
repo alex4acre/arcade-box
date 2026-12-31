@@ -81,6 +81,29 @@ namespace ArcadeBox {
 `held` is true for as long as the button is down, so remember the last state if
 one press should count once.
 
+### Tilting and swinging a Joy-Con
+
+The same namespace gives a MakeCode game the motion of a Joy-Con. Read `motion.md` for what the numbers mean. Declare
+only what the game uses, each with a body that returns 0 or false. The sensors stay off in games that don't.
+Put the namespace in a file of its own, first in `files`, because it's replaced after its file has run.
+
+```ts
+namespace ArcadeBox {
+    export function hasMotion(player: number): boolean { return false }     // false in MakeCode: use the stick
+    export function center(player: number): void { }                        // how it's held now is straight
+    export function lean(player: number): number { return 0 }               // degrees, right is +
+    export function lift(player: number): number { return 0 }               // degrees, triggers up is +
+    export function turned(player: number): number { return 0 }             // degrees so far in this stroke
+    export function turnSpeed(player: number): number { return 0 }          // degrees a second, now
+    export function stroke(player: number): number { return 0 }             // average speed of a stroke that just ended, or 0
+    export function upright(on: boolean): void { }                          // see below
+}
+```
+
+`ArcadeBox.upright(true)` at the start is for games where the Joy-Con is held upright, like a can or a bat. The stick
+then fits that, A and B are the buttons with A and B printed on them (right and down on the left Joy-Con), and `r` is
+the trigger, ZL or ZR. In a game for one, the motion comes from the Joy-Con that pressed something last.
+
 ## Pausing and sleeping
 
 Arcade Box takes care of both: MENU opens its pause menu, and after sleeping that menu is

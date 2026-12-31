@@ -19,7 +19,8 @@ controls listens to every controller at once. For two players, ask each one:
     two.x, two.y, two.pressed("a"), two.held("b")
     two.connected                           # is there a second controller?
 
-For games you play by swinging a Joy-Con, see arcade_motion.py.
+For games you play by swinging a Joy-Con, see arcade_motion.py. If it's held upright
+instead of sideways, set controls.upright = True, so the stick and buttons fit that.
 
 On a keyboard, player 2 moves with I J K L, and U and O are A and B.
 Arcade Box makes this file available to every game it starts.
@@ -86,6 +87,17 @@ JOYCON_RIGHT = {
     "up": ["axis", 0, -1], "down": ["axis", 0, 1], "left": ["axis", 1, 1], "right": ["axis", 1, -1],
     "a": ["button", 2], "b": ["button", 1], "x": ["button", 3], "y": ["button", 0],
     "l": ["button", 4], "r": ["button", 6], "menu": ["button", 8],      # menu is +
+}
+
+# Held upright instead, like a spray can or a bat, for games that say so with controls.upright.
+# A and B are then the ones it says A and B on. On the left one, those are the right and down
+# buttons. R is the trigger under the finger (ZL or ZR), and L the button over it.
+UPRIGHT_STICK = {"up": ["axis", 1, -1], "down": ["axis", 1, 1], "left": ["axis", 0, -1], "right": ["axis", 0, 1]}
+UPRIGHT = {
+    "left": {**UPRIGHT_STICK, "a": ["button", 10], "b": ["button", 8], "x": ["button", 7], "y": ["button", 9],
+             "l": ["button", 1], "r": ["button", 3], "menu": ["button", 5]},
+    "right": {**UPRIGHT_STICK, "a": ["button", 1], "b": ["button", 0], "x": ["button", 2], "y": ["button", 3],
+              "l": ["button", 5], "r": ["button", 7], "menu": ["button", 8]},
 }
 
 STICK_THRESHOLD = 0.5
@@ -200,6 +212,7 @@ class Controls(Buttons):
             pygame.joystick.init()
         self.mapping_file = mapping_file or os.environ.get("ARCADE_CONTROLS_FILE")
         self.escape_quits = escape_quits
+        self._upright = False
         self.quit = False
         self.players = [Buttons() for _ in range(PLAYERS)]
         self._kinds = [None] * PLAYERS      # the kind of controller each player had last
@@ -223,6 +236,18 @@ class Controls(Buttons):
                 pass
 
     still_playing = _tell_active        # for players who do something else than pressing buttons
+
+    @property
+    def upright(self):
+        """Set it to True in a game where Joy-Cons are held upright. Other controllers don't change."""
+        return self._upright
+
+    @upright.setter
+    def upright(self, on):
+        if on != self._upright:
+            self._upright = on
+            self.wait_for_release()
+            self._seat()
 
     def reload(self):
         """Look again for controllers and their saved setup."""
@@ -254,6 +279,8 @@ class Controls(Buttons):
         self._first = True
 
     def mapping_for(self, stick):
+        if self._upright and side_of(stick):
+            return UPRIGHT[side_of(stick)]
         return self.mappings.get(stick.get_guid()) or built_in(stick) or DEFAULT_MAPPING
 
     def knows(self, stick):
@@ -298,7 +325,7 @@ class Controls(Buttons):
 
     def _stick_held(self, stick):
         held = {a for a, source in self.mapping_for(stick).items() if input_active(stick, source)}
-        if stick.get_guid() not in self.mappings:
+        if stick.get_guid() not in self.mappings and not (self._upright and side_of(stick)):
             held |= self._default_dpad(stick)
         return held
 
