@@ -2113,6 +2113,22 @@ def test_heading_follows_and_stays(up, off):
     assert abs(real - 2) < 0.1
 
 
+def test_heading_survives_hard_swings():
+    heading = arcade_motion.Heading()
+
+    def play(seconds, speed):
+        for _ in range(int(seconds * 200)):
+            heading.add(0.005, [-speed + 0.8, 0.8, 0.8], (1, 0, 0))
+    play(12, 0)
+    heading.center()
+    for _ in range(20):         # wind up, swing, and back
+        for seconds, degrees in ((0.35, 50), (0.1, 0), (0.18, -110), (0.25, 0), (0.6, 60), (1, 0)):
+            play(seconds, degrees / seconds)
+    assert abs(heading.degrees) < 4
+    play(20, 0)
+    assert abs(heading.degrees) < 4, "it doesn't creep away afterwards"
+
+
 def test_pointing_keeps_it_awake(sensors, monkeypatch):
     pygame.display.init()
     pygame.display.set_mode((10, 10))

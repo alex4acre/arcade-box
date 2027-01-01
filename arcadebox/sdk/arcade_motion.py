@@ -199,6 +199,8 @@ class Heading:
     CALM = 0.3          # seconds, to look past a shaky hand
     STILL = 2.5         # degrees per second. More is really turning
     LEARN = 3           # seconds
+    MOVED = 25          # degrees per second. Right after this much, it's the hand and not the sensor
+    REST = 0.5          # seconds that have to be calmer than that
     MOST = 6            # degrees per second. A sensor isn't worse than this, so it's looked for up to here at first
 
     def __init__(self):
@@ -206,12 +208,15 @@ class Heading:
         self.used = False
         self._played_at = 0.0
         self._calm, self._off, self._learned = [0.0] * 3, [0.0] * 3, 0.0
+        self._rested = 0.0
 
     def add(self, passed, gyro, up):
         for i, speed in enumerate(gyro):
             self._calm[i] += (speed - self._calm[i]) * min(1, passed / self.CALM)
         still = self.STILL if self._learned > self.LEARN else self.MOST
-        if all(abs(c - o) < still for c, o in zip(self._calm, self._off)):
+        calm = all(abs(speed - off) < self.MOVED for speed, off in zip(gyro, self._off))
+        self._rested = self._rested + passed if calm else 0.0
+        if self._rested > self.REST and all(abs(c - o) < still for c, o in zip(self._calm, self._off)):
             self._learned += passed
             for i, speed in enumerate(gyro):
                 off = self._off[i] + (speed - self._off[i]) * passed / self.LEARN
