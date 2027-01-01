@@ -194,35 +194,57 @@ class Heading:
     """Which way it points, left or right, like a compass that starts at 0.
 
     Gravity can't tell that, only adding up how it turns can. Every sensor says it turns a tiny bit when it
-    doesn't, so that is measured all the time: what's left over while the hand keeps still.
+    doesn't, and that adds up too, so it has to be found out while somebody plays. A hand is never completely
+    still, and waiting for that doesn't work: either it's never still enough, or a slow move counts as the error.
+    But a hand goes back and forth and the error is always the same. So every stretch of time has a say, calm ones
+    far more than others, and the one in the middle is right: then a few bad ones change nothing.
     """
-    CALM = 0.3          # seconds, to look past a shaky hand
-    STILL = 2.5         # degrees per second. More is really turning
-    LEARN = 3           # seconds
-    MOVED = 25          # degrees per second. Right after this much, it's the hand and not the sensor
-    REST = 0.5          # seconds that have to be calmer than that
-    MOST = 6            # degrees per second. A sensor isn't worse than this, so it's looked for up to here at first
+    PIECE = 0.2         # seconds
+    STRETCH = 15        # pieces. Long enough for a swaying hand to come back
+    REMEMBER = 300      # stretches, one begins with every piece. The ones that say the least go first,
+    FADE = 0.9995       # and they all say a bit less with every new one: a sensor changes when it gets warm
+    LIKELY = 4          # degrees per second. Few sensors are worse than this,
+    MOST = 6            # and none than this
 
     def __init__(self):
         self.degrees = 0.0
         self.used = False
         self._played_at = 0.0
-        self._calm, self._off, self._learned = [0.0] * 3, [0.0] * 3, 0.0
-        self._rested = 0.0
+        self._off = [0.0] * 3
+        self._time, self._turned = 0.0, [0.0] * 3
+        self._pieces = collections.deque(maxlen=self.STRETCH)
+        self._stretches = [([0.0] * 3, 0.005)]      # until it knows more: a good sensor
 
     def add(self, passed, gyro, up):
+        self._time += passed
         for i, speed in enumerate(gyro):
-            self._calm[i] += (speed - self._calm[i]) * min(1, passed / self.CALM)
-        still = self.STILL if self._learned > self.LEARN else self.MOST
-        calm = all(abs(speed - off) < self.MOVED for speed, off in zip(gyro, self._off))
-        self._rested = self._rested + passed if calm else 0.0
-        if self._rested > self.REST and all(abs(c - o) < still for c, o in zip(self._calm, self._off)):
-            self._learned += passed
-            for i, speed in enumerate(gyro):
-                off = self._off[i] + (speed - self._off[i]) * passed / self.LEARN
-                self._off[i] = max(-self.MOST, min(self.MOST, off))
+            self._turned[i] += speed * passed
+        if self._time >= self.PIECE:
+            self._pieces.append([turned / self._time for turned in self._turned])
+            self._time, self._turned = 0.0, [0.0] * 3
+            if len(self._pieces) >= 3:
+                self._learn()
         # Around the line that goes straight up, however it's held. To the right is +
         self.degrees -= _dot([speed - off for speed, off in zip(gyro, self._off)], up) * passed
+
+    def _learn(self):
+        count = len(self._pieces)
+        middle = [sum(piece[i] for piece in self._pieces) / count for i in range(3)]
+        uneven = math.sqrt(sum((piece[i] - middle[i]) ** 2 for piece in self._pieces for i in range(3)) / count)
+        uneven += sum(max(0, abs(speed) - self.LIKELY) for speed in middle)
+        # Short ones at the start only help until there's something better
+        self._stretches = [(speeds, say * self.FADE) for speeds, say in self._stretches]
+        if len(self._stretches) >= self.REMEMBER:
+            self._stretches.remove(min(self._stretches, key=lambda stretch: stretch[1]))
+        self._stretches.append((middle, (count / self.STRETCH) ** 2 / (1 + uneven ** 2)))
+        half = sum(say for _, say in self._stretches) / 2
+        for i in range(3):
+            so_far = 0
+            for speed, say in sorted((middle[i], say) for middle, say in self._stretches):
+                so_far += say
+                if so_far >= half:
+                    break
+            self._off[i] = max(-self.MOST, min(self.MOST, speed))
 
     def center(self):
         self.degrees = self._played_at = 0.0

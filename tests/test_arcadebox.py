@@ -3,6 +3,7 @@ import errno
 import io
 import json
 import math
+import random
 import os
 import struct
 import subprocess
@@ -2127,6 +2128,35 @@ def test_heading_survives_hard_swings():
     assert abs(heading.degrees) < 4
     play(20, 0)
     assert abs(heading.degrees) < 4, "it doesn't creep away afterwards"
+
+
+@pytest.mark.parametrize("sways", [1, 2])
+@pytest.mark.parametrize("off", [2.5, -2.5])
+def test_heading_while_painting(off, sways):
+    """Back and forth all the time with a hand that's never still. It may not slip away to one side."""
+    heading, t, chance = arcade_motion.Heading(), 0, random.Random(1)
+
+    def hand(t):
+        return sum(sways * size * math.sin(t * speed) for speed, size in ((2, 0.2), (4.4, 0.18), (13, 0.12), (33, 0.08)))
+
+    def play(seconds, speed=lambda: 0):
+        nonlocal t
+        moved = 0
+        for _ in range(int(seconds * 200)):
+            t += 0.005
+            turning = speed() + (hand(t) - hand(t - 0.005)) / 0.005
+            heading.add(0.005, [off - turning, off / 2, -off / 2], (1, 0, 0))
+            moved += turning * 0.005
+        return moved
+    play(4)
+    heading.center()
+    real = at = worst = 0
+    for _ in range(60):
+        goal = chance.uniform(-22, 22)
+        real += play(0.4, lambda: (goal - at) / 0.4) + play(0.6)
+        at = goal
+        worst = max(worst, abs(heading.degrees - real))
+    assert worst < 12
 
 
 def test_pointing_keeps_it_awake(sensors, monkeypatch):
